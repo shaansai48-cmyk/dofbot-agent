@@ -19,7 +19,7 @@ import cv2
 import numpy as np
 
 from dofbotagent.config import DofbotConfig
-from dofbotagent.domain.models import FaceDetection, HumanDetection
+from dofbotagent.domain.models import FaceDetection, HumanDetection, ObjectDetection
 
 # Clickable on-screen HUD buttons rendered inside the 640x480 OpenCV window
 # Format: name -> (x1, y1, x2, y2, label)
@@ -34,6 +34,7 @@ HUD_BUTTONS: dict[str, tuple[int, int, int, int, str]] = {
     "wave": (292, 434, 372, 468, "WAVE"),
     "home": (378, 434, 458, 468, "HOME"),
     "estop": (464, 434, 558, 468, "E-STOP"),
+    "dog": (564, 434, 632, 468, "DOG"),
 }
 
 # COCO 17-keypoint skeleton pairs for HUD visualization
@@ -81,12 +82,15 @@ class LocalFaceRecognizer:
         self._sface_ort = None
         self._sface_input_name: str = ""
         self._yolo_pose = None
+        self._yolo_obj = None
         self._person_net = None
         self._haar = None
+        self._prev_motion_gray: np.ndarray | None = None
 
         self.device_name: str = "cpu"
         self.pose_backend: str = "none"
         self.face_backend: str = "none"
+        self.object_backend: str = "motion-saliency"
         self.backend_name: str = "uninitialized"
 
         self._person_anchors = np.array(
@@ -133,6 +137,24 @@ class LocalFaceRecognizer:
             if person_onnx.exists():
                 self._person_net = cv2.dnn.readNetFromONNX(str(person_onnx))
                 self.pose_backend = "mediapipe-person-cpu"
+
+        # 1b. Optional GPU YOLO11n general object detector (79 non-person COCO things for Find/Dog mode)
+        yolo_obj_path = Path(self.config.yolo_object_model_path)
+        if yolo_obj_path.exists():
+            try:
+                import torch
+                from ultralytics import YOLO
+
+                use_cuda = self.config.use_gpu and torch.cuda.is_available()
+                self._yolo_obj = YOLO(str(yolo_obj_path))
+                if use_cuda:
+                    self._yolo_obj.to("cuda:0")
+                    self.object_backend = "yolo11-obj-cuda"
+                else:
+                    self.object_backend = "yolo11-obj-cpu"
+            except Exception:
+                self._yolo_obj = None
+                self.object_backend = "motion-saliency"
 
         # 2. YuNet face detector + alignment helper
         yunet = Path(self.config.yunet_model_path)
@@ -181,7 +203,7 @@ class LocalFaceRecognizer:
         else:
             self.face_backend = "no-face-model"
 
-        self.backend_name = f"{self.face_backend}+{self.pose_backend}"
+        self.backend_name = f"{self.face_backend}+{self.pose_backend}+{self.object_backend}"
 
     def _load_db(self) -> None:
         if not self.db_path.exists():
@@ -472,6 +494,140 @@ class LocalFaceRecognizer:
         humans.sort(key=lambda d: d.w * d.h, reverse=True)
         return humans
 
+    def detect_objects(
+        self,
+        frame: np.ndarray,
+        *,
+        score_threshold: float | None = None,
+        include_motion: bool = True,
+        camera_moving: bool = False,
+    ) -> tuple[list[ObjectDetection], float]:
+        """
+        Detect everyday objects (YOLO11n COCO, skipping 'person' handled by YOLO11-pose)
+        plus zero-dependency frame-difference motion saliency for Dog Mode & Find-Object.
+        Returns `(objects, motion_score)`.
+        """
+        if frame is None or frame.size == 0:
+            return [], 0.0
+
+        motion_det, motion_score = self._detect_motion_saliency(
+            frame,
+            suppress_box=camera_moving or not include_motion,
+        )
+
+        objects: list[ObjectDetection] = []
+        if self._yolo_obj is not None:
+            thresh = self.config.object_score_threshold if score_threshold is None else score_threshold
+            objects = self._detect_objects_yolo(frame, score_threshold=thresh)
+
+        if include_motion and motion_det is not None and not objects:
+            objects.append(motion_det)
+
+        return objects, motion_score
+
+    def _detect_objects_yolo(self, frame: np.ndarray, score_threshold: float) -> list[ObjectDetection]:
+        assert self._yolo_obj is not None
+        device = 0 if self.object_backend.endswith("cuda") else "cpu"
+        preds = self._yolo_obj.predict(frame, device=device, conf=score_threshold, verbose=False)
+        if not preds:
+            return []
+        res = preds[0]
+        if res.boxes is None or len(res.boxes) == 0:
+            return []
+
+        names = res.names or {}
+        boxes_xyxy = res.boxes.xyxy.detach().cpu().numpy()
+        confs = res.boxes.conf.detach().cpu().numpy()
+        cls_ids = res.boxes.cls.detach().cpu().numpy().astype(int)
+
+        h, w = frame.shape[:2]
+        objs: list[ObjectDetection] = []
+        for i in range(len(boxes_xyxy)):
+            cid = int(cls_ids[i])
+            # Class 0 is COCO 'person' (already tracked with 17 keypoints by YOLO11-pose)
+            if cid == 0:
+                continue
+            x1 = max(0, int(boxes_xyxy[i, 0]))
+            y1 = max(0, int(boxes_xyxy[i, 1]))
+            x2 = min(w, int(boxes_xyxy[i, 2]))
+            y2 = min(h, int(boxes_xyxy[i, 3]))
+            bw, bh = max(1, x2 - x1), max(1, y2 - y1)
+            if bw < 18 or bh < 18:
+                continue
+            label = str(names.get(cid, f"object_{cid}"))
+            objs.append(
+                ObjectDetection(
+                    x=x1,
+                    y=y1,
+                    w=bw,
+                    h=bh,
+                    cx=round(x1 + bw / 2.0, 1),
+                    cy=round(y1 + bh / 2.0, 1),
+                    confidence=round(float(confs[i]), 3),
+                    label=label,
+                    class_id=cid,
+                    source="yolo",
+                )
+            )
+        # Prefer salient medium-large confident objects (not huge background walls/beds)
+        objs.sort(key=lambda o: o.confidence * min(1.0, (o.w * o.h) / float(w * h) * 8.0), reverse=True)
+        return objs
+
+    def _detect_motion_saliency(
+        self,
+        frame: np.ndarray,
+        *,
+        suppress_box: bool = False,
+    ) -> tuple[ObjectDetection | None, float]:
+        """Lightweight motion-saliency cue so Dog Mode perks up on movement even without YOLO11n."""
+        h, w = frame.shape[:2]
+        small = cv2.resize(frame, (160, 120))
+        gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
+        gray = cv2.GaussianBlur(gray, (7, 7), 0)
+
+        prev = self._prev_motion_gray
+        self._prev_motion_gray = gray
+        if prev is None or prev.shape != gray.shape:
+            return None, 0.0
+
+        diff = cv2.absdiff(prev, gray)
+        motion_score = round(float(np.mean(diff)), 2)
+        if suppress_box or motion_score < 2.2:
+            return None, motion_score
+
+        _, thresh = cv2.threshold(diff, int(self.config.motion_saliency_threshold), 255, cv2.THRESH_BINARY)
+        contours, _ = cv2.findContours(thresh, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        if not contours:
+            return None, motion_score
+
+        largest = max(contours, key=cv2.contourArea)
+        area = cv2.contourArea(largest)
+        if area < 45.0:
+            return None, motion_score
+
+        sx, sy, sw, sh = cv2.boundingRect(largest)
+        scale_x, scale_y = w / 160.0, h / 120.0
+        x = int(round(sx * scale_x))
+        y = int(round(sy * scale_y))
+        bw = max(20, int(round(sw * scale_x)))
+        bh = max(20, int(round(sh * scale_y)))
+        conf = round(min(0.95, max(0.35, area / 600.0)), 3)
+        return (
+            ObjectDetection(
+                x=x,
+                y=y,
+                w=bw,
+                h=bh,
+                cx=round(x + bw / 2.0, 1),
+                cy=round(y + bh / 2.0, 1),
+                confidence=conf,
+                label="movement",
+                class_id=-1,
+                source="motion",
+            ),
+            motion_score,
+        )
+
     def enroll_from_frame(self, name: str, frame: np.ndarray) -> tuple[bool, str]:
         """Enroll the largest detected face in `frame` under `name`."""
         clean_name = name.strip().lower()
@@ -517,22 +673,52 @@ class LocalFaceRecognizer:
         target_face: FaceDetection | None,
         *,
         humans: list[HumanDetection] | None = None,
+        objects: list[ObjectDetection] | None = None,
+        target_object: ObjectDetection | None = None,
         fps: float = 0.0,
         tracking_active: bool = False,
         search_active: bool = False,
+        dog_active: bool = False,
+        dog_mood: str = "",
+        is_locked: bool = False,
         target_name: str | None = None,
         pose: list[int] | None = None,
         estop_active: bool = False,
         gpu_label: str = "",
     ) -> np.ndarray:
-        """Render HUD overlay (YOLO11-pose skeletons, face boxes, identity labels, clickable controls)."""
+        """Render HUD overlay (YOLO11-pose skeletons, objects, face boxes, dog mood, clickable controls)."""
         vis = cv2.resize(frame, (640, 480)) if frame.shape[:2] != (480, 640) else frame.copy()
         h, w = vis.shape[:2]
         cx0, cy0 = w // 2, h // 2
 
-        # Center crosshair
-        cv2.line(vis, (cx0 - 14, cy0), (cx0 + 14, cy0), (180, 180, 180), 1)
-        cv2.line(vis, (cx0, cy0 - 14), (cx0, cy0 + 14), (180, 180, 180), 1)
+        # Center crosshair + stability lock ring
+        cross_color = (0, 235, 120) if is_locked else (180, 180, 180)
+        cv2.line(vis, (cx0 - 14, cy0), (cx0 + 14, cy0), cross_color, 1)
+        cv2.line(vis, (cx0, cy0 - 14), (cx0, cy0 + 14), cross_color, 1)
+        if is_locked:
+            cv2.circle(vis, (cx0, cy0), 28, (0, 220, 110), 1)
+
+        # Draw recognized objects / salient movement ("things" for Find & Dog Mode)
+        for obj in objects or []:
+            is_obj_target = (
+                target_object is not None
+                and obj.x == target_object.x
+                and obj.y == target_object.y
+                and obj.label == target_object.label
+            )
+            obj_color = (0, 200, 255) if obj.source == "motion" else (255, 190, 40)
+            thick = 2 if is_obj_target else 1
+            cv2.rectangle(vis, (obj.x, obj.y), (obj.x + obj.w, obj.y + obj.h), obj_color, thick)
+            prefix = "[FOLLOW] " if is_obj_target else ""
+            cv2.putText(
+                vis,
+                f"{prefix}{obj.label} ({obj.confidence:.2f})",
+                (obj.x, max(48, obj.y - 6)),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.45,
+                obj_color,
+                1,
+            )
 
         # Draw YOLO11-pose human skeletons & head aimpoints
         for hum in humans or []:
@@ -585,11 +771,16 @@ class LocalFaceRecognizer:
         if estop_active:
             status = "E-STOP"
             banner_color = (0, 0, 255)
-        elif search_active and not faces and not (humans or []):
-            status = "SEARCHING HUMAN..."
+        elif dog_active:
+            mood_tag = dog_mood.upper() if dog_mood else "SITTING"
+            status = f"DOG:{mood_tag}"
+            banner_color = (80, 220, 255)
+        elif search_active and not faces and not (humans or []) and not (objects or []):
+            status = "SEARCHING..."
             banner_color = (255, 180, 0)
         elif tracking_active:
-            status = f"TRACKING:{target_name}" if target_name else "TRACKING"
+            lock_tag = " [LOCK]" if is_locked else ""
+            status = (f"TRACK:{target_name}" if target_name else "TRACK") + lock_tag
             banner_color = (0, 220, 0)
         else:
             status = "MANUAL"
@@ -600,10 +791,10 @@ class LocalFaceRecognizer:
         cv2.rectangle(vis, (0, 0), (w, 34), (20, 20, 20), -1)
         cv2.putText(
             vis,
-            f"DOFBOT [{status}]{gpu_tag} FPS:{fps:.1f} F:{len(faces)} H:{len(humans or [])} {pose_str}",
+            f"DOFBOT [{status}]{gpu_tag} FPS:{fps:.1f} F:{len(faces)} H:{len(humans or [])} O:{len(objects or [])} {pose_str}",
             (8, 23),
             cv2.FONT_HERSHEY_SIMPLEX,
-            0.46,
+            0.44,
             banner_color,
             2,
         )
@@ -623,6 +814,9 @@ class LocalFaceRecognizer:
             elif name == "track" and tracking_active:
                 bg = (0, 130, 0)
                 border = (100, 255, 100)
+            elif name == "dog" and dog_active:
+                bg = (150, 95, 20)
+                border = (80, 220, 255)
             cv2.rectangle(vis, (x1, y1), (x2, y2), bg, -1)
             cv2.rectangle(vis, (x1, y1), (x2, y2), border, 1)
             text_sz = cv2.getTextSize(draw_label, cv2.FONT_HERSHEY_SIMPLEX, 0.48, 2)[0]
@@ -632,7 +826,7 @@ class LocalFaceRecognizer:
 
         cv2.putText(
             vis,
-            "Arrows/WASD/Pad=Move | Click video=Look | [f]Find [t]Track [i]VLM Describe [q]Quit",
+            "Arrows/WASD/Pad=Move | Click=Look | [f]Find [t]Track [g]DogMode [i]VLM [q]Quit",
             (10, 424),
             cv2.FONT_HERSHEY_SIMPLEX,
             0.39,

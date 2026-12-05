@@ -19,6 +19,11 @@ from dofbotagent.domain.models import (
     MotionStep,
     VisionState,
 )
+from dofbotagent.domain.visual_engine import (
+    DynamicVisualController,
+    VisualMotionCalculation,
+    VisualTargetObservation,
+)
 
 PLANNER_SYSTEM_INSTRUCTION = """You are the L2 Motion & Scenario Planner Agent for a 6-DOF Yahboom DOFBOT AI robot arm.
 Convert the user's natural-language request into a concise, safe, structured JSON `MotionPlan`.
@@ -31,12 +36,12 @@ Hardware facts:
   - servo 4: wrist pitch (0..180)
   - servo 5: wrist roll (0..270, 90=level)
   - servo 6: gripper (30=open, 145=closed)
-- Named poses: home, center, look_front, look_down, track_ready, rest
+- Named poses: home, center, look_front, look_up, look_down, track_ready, dog_sit, rest
 - RGB colors: off, red, green, blue, yellow
 - Built-in robot scenarios: standard, face_follow, color_track_red, color_track_green, color_track_blue, color_track_yellow, gesture_action, gesture_stack, snake, garbage
 - Gestures: WAVE, NOD, GRIP (grip_state='open'|'close')
 - Safety: ESTOP (torque off), TORQUE_ON (torque restore)
-- Local facial tracking on host laptop: TRACK_START (optional target_name), TRACK_STOP, ENROLL_FACE (target_name)
+- Local vision modes on host laptop: TRACK_START (optional target_name), TRACK_STOP, SEARCH_START (optional target_name for person/object), SEARCH_STOP, DOG_START (sitting dog companion mode), DOG_STOP, ENROLL_FACE (target_name)
 - Always use duration_ms >= 400 for multi-joint moves and wait_after_ms between sequential steps.
 - CRITICAL RULES:
   - Keep plans concise (1 to 4 steps). Never emit ESTOP or TORQUE_ON unless the user explicitly asks to stop or toggle torque.
@@ -55,6 +60,8 @@ class PlannerAgent:
     ):
         self.config = config
         self.pid = VisualServoPID(config)
+        self.visual_engine = DynamicVisualController(config)
+        self.last_visual_calc: VisualMotionCalculation | None = None
         self.llm_router = llm_router
         if self.llm_router is None and config.enable_llm_planner:
             self.llm_router = CognitiveLLMRouter(
@@ -62,6 +69,11 @@ class PlannerAgent:
                 gemini_model=config.gemini_model,
                 ollama_model=config.ollama_model,
             )
+
+    def sync_tracking_pose(self, pose: list[int], *, clear_filter: bool = True) -> list[int]:
+        """Keep legacy PID and DynamicVisualController synchronized to the real 6-DOF pose."""
+        self.pid.reset(pose)
+        return self.visual_engine.sync_pose(pose, clear_filter=clear_filter)
 
     def plan_from_text(
         self,
@@ -131,81 +143,122 @@ class PlannerAgent:
         vision_state: VisionState,
         *,
         allow_human_cue: bool = True,
+        allow_object_cue: bool = False,
+        preferred_object_label: str | None = None,
+        from_search: bool = False,
+        current_pose: list[int] | None = None,
+        now: float | None = None,
         tracer: PipelineTracer | None = None,
     ) -> MotionPlan:
         """
-        Convert L1 `VisionState` (face OR human body head-cue) into a smooth PID 6-DOF `MotionPlan`.
+        Convert L1 `VisionState` (face, human head-cue, or recognized object) into a smooth,
+        hysteresis-locked, latency-compensated 6-DOF `MotionPlan` via `DynamicVisualController`.
         """
         if not vision_state.stream_connected:
             return MotionPlan(
                 intent_summary="Hold position (stream disconnected)",
                 steps=[],
-                planner_source="visual_pid",
+                planner_source="dynamic_visual_engine",
                 is_tracking_microstep=True,
             )
 
-        if vision_state.target_face is not None:
-            cx, cy = vision_state.target_face.cx, vision_state.target_face.cy
-            label = vision_state.target_face.identity
-        elif allow_human_cue and vision_state.target_human is not None:
-            cx, cy = vision_state.target_human.head_cx, vision_state.target_human.head_cy
-            label = "human_head_cue"
-        else:
-            return MotionPlan(
-                intent_summary="Hold position (no target face/human)",
-                steps=[],
-                planner_source="visual_pid",
-                is_tracking_microstep=True,
-            )
-
-        joints, moved, err_x, err_y = self.pid.update(
-            cx,
-            cy,
-            frame_w=vision_state.frame_width,
-            frame_h=vision_state.frame_height,
+        obs = VisualTargetObservation.from_vision_state(
+            vision_state,
+            allow_human=allow_human_cue,
+            allow_object=allow_object_cue,
+            preferred_object_label=preferred_object_label,
+            timestamp_s=now,
         )
-        if not moved:
+        if obs is None:
             return MotionPlan(
-                intent_summary=f"Target '{label}' centered within deadband",
+                intent_summary="Hold position (no target face/human/object)",
                 steps=[],
-                planner_source="visual_pid",
+                planner_source="dynamic_visual_engine",
                 is_tracking_microstep=True,
             )
+
+        calc = self.visual_engine.compute(
+            obs,
+            current_pose=current_pose,
+            now=now,
+            from_search=from_search,
+        )
+        self.last_visual_calc = calc
+        if not calc.should_move:
+            return MotionPlan(
+                intent_summary=f"Hold '{obs.label}' ({calc.reason})",
+                steps=[],
+                planner_source="dynamic_visual_engine",
+                is_tracking_microstep=True,
+            )
+
+        # Keep legacy PID pose mirrored
+        self.pid.reset(calc.recommended_joints)
 
         plan = MotionPlan(
-            intent_summary=f"Track '{label}' (err_x={err_x}, err_y={err_y}) -> {joints}",
+            intent_summary=(
+                f"Follow {calc.target_kind} '{calc.target_label}' "
+                f"(ang={calc.angular_error_x_deg:+.1f}°,{calc.angular_error_y_deg:+.1f}°, "
+                f"gain={calc.adaptive_gain_x:.2f}, {calc.recommended_duration_ms}ms) -> {calc.recommended_joints}"
+            ),
             steps=[
                 MotionStep(
                     action=ActionType.MOVE_ALL,
-                    angles=joints,
-                    duration_ms=self.config.track_move_ms,
-                    note=f"PID track {label}",
+                    angles=calc.recommended_joints,
+                    duration_ms=calc.recommended_duration_ms,
+                    note=f"Dynamic track {calc.target_kind}:{calc.target_label} ({calc.reason})",
                 )
             ],
-            planner_source="visual_pid",
+            planner_source="dynamic_visual_engine",
             is_tracking_microstep=True,
         )
         if tracer is not None:
             tracer.add_stage(
                 stage="L2_VISUAL_SERVO_PLANNER",
                 status="OK",
-                input_data={"target": label, "err": [err_x, err_y]},
-                transformation="PID pixel-error -> 6-DOF pan/tilt target",
-                output_data={"joints": joints, "duration_ms": self.config.track_move_ms},
+                input_data={
+                    "target": f"{calc.target_kind}:{calc.target_label}",
+                    "err_px": [calc.error_x_px, calc.error_y_px],
+                    "ang_deg": [calc.angular_error_x_deg, calc.angular_error_y_deg],
+                    "distance_scale": calc.estimated_distance_scale,
+                },
+                transformation=f"DynamicVisualController ({calc.reason}, gain={calc.adaptive_gain_x})",
+                output_data={
+                    "joints": calc.recommended_joints,
+                    "duration_ms": calc.recommended_duration_ms,
+                    "locked": calc.is_locked,
+                },
             )
         return plan
 
-    def plan_search_sweep_step(self, *, tracer: PipelineTracer | None = None) -> MotionPlan:
-        """Generate the next multi-elevation room-scan waypoint to locate a human (sofa/standing/mid)."""
-        wp = self.pid.next_search_waypoint()
+    def plan_search_sweep_step(
+        self,
+        *,
+        current_pose: list[int] | None = None,
+        now: float | None = None,
+        tracer: PipelineTracer | None = None,
+    ) -> MotionPlan:
+        """Generate the next smooth serpentine room-scan waypoint (with velocity continuation if just lost)."""
+        cont = self.visual_engine.predict_continuation_step(now=now)
+        if cont is not None:
+            wp, dur_ms = cont
+            self.pid.reset(wp)
+            self.pid.align_search_to_pan(float(wp[0]))
+            mode_note = "Velocity continuation glance toward last target direction"
+        else:
+            wp, dur_ms = self.pid.next_search_waypoint_with_duration(current_pose=current_pose)
+            self.visual_engine.sync_pose(wp, clear_filter=True)
+            self.visual_engine.mark_motion_sent(dur_ms, now=now)
+            mode_note = "Advance smooth serpentine multi-elevation search waypoint"
+
         plan = MotionPlan(
-            intent_summary=f"Search sweep for human -> {wp}",
+            intent_summary=f"Search sweep -> {wp} ({dur_ms}ms)",
             steps=[
                 MotionStep(
                     action=ActionType.MOVE_ALL,
                     angles=wp,
-                    duration_ms=750,
-                    note=f"Human search waypoint {wp}",
+                    duration_ms=dur_ms,
+                    note=f"Search waypoint {wp}",
                 )
             ],
             planner_source="human_search_sweep",
@@ -216,8 +269,8 @@ class PlannerAgent:
                 stage="L2_HUMAN_SEARCH_PLANNER",
                 status="OK",
                 input_data={"mode": "room_sweep"},
-                transformation="Advance multi-elevation sofa/standing human search waypoint",
-                output_data={"joints": wp, "duration_ms": 750},
+                transformation=mode_note,
+                output_data={"joints": wp, "duration_ms": dur_ms},
             )
         return plan
 
@@ -279,16 +332,36 @@ class PlannerAgent:
                 intent_summary="Look down at workspace",
                 steps=[MotionStep(action=ActionType.NAMED_POSE, pose_name="look_down")],
             )
-        if low in ("/find", "find", "find human", "find a human", "find me", "find person", "search", "/search", "scan room"):
+        # Sitting Dog companion mode: `/dog`, `dog mode`, `act like a dog`, `/dog stop`
+        if low in ("/dog stop", "/dog off", "dog stop", "dog off", "stop dog", "stop dog mode", "exit dog mode"):
             return MotionPlan(
-                intent_summary="Start autonomous human search & face tracking",
-                steps=[MotionStep(action=ActionType.SEARCH_START)],
+                intent_summary="Stop sitting Dog Mode",
+                steps=[MotionStep(action=ActionType.DOG_STOP)],
             )
+        if low in ("/dog", "/dog on", "dog", "dog mode", "start dog mode", "act like a dog", "be a dog", "sit like a dog", "puppy mode"):
+            return MotionPlan(
+                intent_summary="Start sitting Dog Mode (lifelike curious companion looking at humans & things)",
+                steps=[MotionStep(action=ActionType.DOG_START)],
+            )
+
         if low in ("/find stop", "/search stop", "stop searching", "stop search"):
             return MotionPlan(
-                intent_summary="Stop human search sweep",
+                intent_summary="Stop search sweep",
                 steps=[MotionStep(action=ActionType.SEARCH_STOP)],
             )
+        if low in ("/find", "find", "find human", "find a human", "find me", "find person", "search", "/search", "scan room"):
+            return MotionPlan(
+                intent_summary="Start autonomous search & dynamic follow (humans, faces, and recognized objects)",
+                steps=[MotionStep(action=ActionType.SEARCH_START)],
+            )
+        m_find = re.match(r"^(?:/find|/search|find(?:\s+the|\s+a)?)\s+([a-zA-Z0-9_\s-]+)$", raw, re.I)
+        if m_find:
+            target = m_find.group(1).strip().lower()
+            if target not in ("stop", "off"):
+                return MotionPlan(
+                    intent_summary=f"Search & smoothly follow '{target}'",
+                    steps=[MotionStep(action=ActionType.SEARCH_START, target_name=target)],
+                )
 
         # Expressive gestures: wave, nod, grip
         if low in ("/wave", "wave", "say hello", "greet", "wave hello"):

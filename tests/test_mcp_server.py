@@ -79,6 +79,69 @@ class TestMCPServerProtocol(unittest.TestCase):
         )
         self.assertFalse(ok_pose["result"]["isError"])
 
+    def test_dynamic_visual_motion_api_and_dog_mode_mcp_tools(self):
+        # Dynamic Visual Calculation API tool (stateless preview + apply=True execution)
+        calc_resp = self.server.handle_request(
+            {
+                "jsonrpc": "2.0",
+                "id": 20,
+                "method": "tools/call",
+                "params": {
+                    "name": "dofbot_calculate_visual_motion",
+                    "arguments": {
+                        "kind": "object",
+                        "label": "cup",
+                        "cx": 140,
+                        "cy": 180,
+                        "w": 70,
+                        "h": 90,
+                        "from_search": True,
+                        "apply": True,
+                    },
+                },
+            }
+        )
+        self.assertFalse(calc_resp["result"]["isError"])
+        calc_data = json.loads(calc_resp["result"]["content"][0]["text"])
+        self.assertTrue(calc_data["should_move"])
+        self.assertEqual(calc_data["target_label"], "cup")
+        self.assertGreater(calc_data["recommended_joints"][0], 90)
+        self.assertIn("execution_message", calc_data)
+
+        # Sitting Dog Mode MCP tool (start -> status -> stop)
+        dog_start = self.server.handle_request(
+            {
+                "jsonrpc": "2.0",
+                "id": 21,
+                "method": "tools/call",
+                "params": {"name": "dofbot_dog_mode", "arguments": {"action": "start"}},
+            }
+        )
+        self.assertFalse(dog_start["result"]["isError"])
+        self.assertIn("Dog Mode STARTED", dog_start["result"]["content"][0]["text"])
+
+        dog_status = self.server.handle_request(
+            {
+                "jsonrpc": "2.0",
+                "id": 22,
+                "method": "tools/call",
+                "params": {"name": "dofbot_dog_mode", "arguments": {"action": "status"}},
+            }
+        )
+        st_payload = json.loads(dog_status["result"]["content"][0]["text"])
+        self.assertTrue(st_payload["active"])
+
+        dog_stop = self.server.handle_request(
+            {
+                "jsonrpc": "2.0",
+                "id": 23,
+                "method": "tools/call",
+                "params": {"name": "dofbot_dog_mode", "arguments": {"action": "stop"}},
+            }
+        )
+        self.assertFalse(dog_stop["result"]["isError"])
+        self.assertIn("stopped", dog_stop["result"]["content"][0]["text"])
+
     def test_stdio_subprocess_roundtrip(self):
         """Spawn the actual MCP stdio server subprocess and verify clean JSON-RPC over stdout."""
         env = dict(os.environ)

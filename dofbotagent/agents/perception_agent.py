@@ -10,7 +10,7 @@ import numpy as np
 
 from dofbotagent.config import DofbotConfig
 from dofbotagent.core.tracing import PipelineTracer
-from dofbotagent.domain.models import FaceDetection, VisionState
+from dofbotagent.domain.models import FaceDetection, ObjectDetection, VisionState
 from dofbotagent.infrastructure.camera_stream import RobotCameraStream
 from dofbotagent.infrastructure.face_recognizer import LocalFaceRecognizer
 
@@ -37,10 +37,13 @@ class PerceptionAgent:
         frame: np.ndarray,
         *,
         target_name: str | None = None,
+        target_object_label: str | None = None,
         detect_humans: bool = True,
+        detect_objects: bool = True,
+        camera_moving: bool = False,
         tracer: PipelineTracer | None = None,
     ) -> VisionState:
-        """Run local face detection + identity recognition (plus HOG human cue when no face seen)."""
+        """Run local face, human pose, and object/motion recognition on a BGR frame."""
         h, w = frame.shape[:2]
         faces = self.recognizer.detect_and_recognize(frame)
         target = self._select_target(faces, target_name=target_name)
@@ -48,19 +51,45 @@ class PerceptionAgent:
         humans = self.recognizer.detect_humans(frame) if detect_humans else []
         target_human = humans[0] if humans else None
 
-        if target is not None:
+        objects: list[ObjectDetection] = []
+        motion_score = 0.0
+        if detect_objects:
+            objects, motion_score = self.recognizer.detect_objects(
+                frame,
+                include_motion=True,
+                camera_moving=camera_moving,
+            )
+        target_object = self._select_object_target(objects, label_filter=target_object_label)
+
+        active_kind = "none"
+        if target_object_label and target_object is not None:
+            err_x = round((w / 2.0) - target_object.cx, 1)
+            err_y = round((h / 2.0) - target_object.cy, 1)
+            active_kind = "motion" if target_object.source == "motion" else "object"
+            note = f"Locked onto object '{target_object.label}' (conf={target_object.confidence:.2f})"
+        elif target is not None:
             err_x = round((w / 2.0) - target.cx, 1)
             err_y = round((h / 2.0) - target.cy, 1)
+            active_kind = "face"
             note = f"Locked onto face '{target.identity}' (sim={target.similarity:.2f})"
         elif target_human is not None:
             err_x = round((w / 2.0) - target_human.head_cx, 1)
             err_y = round((h / 2.0) - target_human.head_cy, 1)
+            active_kind = "human"
             wave_note = " [WAVING]" if target_human.is_waving else ""
             note = f"YOLO11-pose human{wave_note} (conf={target_human.confidence:.2f}) -> aiming at head"
+        elif target_object is not None:
+            err_x = round((w / 2.0) - target_object.cx, 1)
+            err_y = round((h / 2.0) - target_object.cy, 1)
+            active_kind = "motion" if target_object.source == "motion" else "object"
+            note = f"Recognized object '{target_object.label}' (conf={target_object.confidence:.2f})"
         else:
             err_x = 0.0
             err_y = 0.0
-            note = f"No match for '{target_name}'" if target_name else "No human/face in frame"
+            if target_object_label:
+                note = f"No object matching '{target_object_label}'"
+            else:
+                note = f"No match for '{target_name}'" if target_name else "No human/face/object in frame"
 
         state = VisionState(
             stream_connected=True,
@@ -71,8 +100,12 @@ class PerceptionAgent:
             device=self.recognizer.device_name,
             faces=faces,
             humans=humans,
+            objects=objects,
             target_face=target,
             target_human=target_human,
+            target_object=target_object,
+            active_target_kind=active_kind,  # type: ignore[arg-type]
+            motion_score=motion_score,
             error_x_px=err_x,
             error_y_px=err_y,
             enrolled_identities=self.recognizer.enrolled_names(),
@@ -84,12 +117,13 @@ class PerceptionAgent:
             tracer.add_stage(
                 stage="L1_PERCEPTION_AGENT",
                 status="OK",
-                input_data={"frame": f"{w}x{h}", "target_filter": target_name or "any"},
-                transformation=f"Local face+human recognition ({self.recognizer.backend_name}+HOG)",
+                input_data={"frame": f"{w}x{h}", "target_filter": target_object_label or target_name or "any"},
+                transformation=f"Local face+human+object recognition ({self.recognizer.backend_name})",
                 output_data={
                     "faces_detected": len(faces),
                     "humans_detected": len(humans),
-                    "target_identity": target.identity if target else ("human_cue" if target_human else None),
+                    "objects_detected": len(objects),
+                    "active_target_kind": active_kind,
                     "err_px": [err_x, err_y],
                 },
             )
@@ -99,6 +133,8 @@ class PerceptionAgent:
         self,
         *,
         target_name: str | None = None,
+        target_object_label: str | None = None,
+        camera_moving: bool = False,
         tracer: PipelineTracer | None = None,
     ) -> tuple[VisionState, np.ndarray | None]:
         """Pull latest frame from robot MJPEG stream and produce `VisionState`."""
@@ -124,7 +160,16 @@ class PerceptionAgent:
                 )
             return state, None
 
-        return self.analyze_frame(frame, target_name=target_name, tracer=tracer), frame
+        return (
+            self.analyze_frame(
+                frame,
+                target_name=target_name,
+                target_object_label=target_object_label,
+                camera_moving=camera_moving,
+                tracer=tracer,
+            ),
+            frame,
+        )
 
     def enroll_live(self, name: str, frame: np.ndarray | None = None) -> tuple[bool, str]:
         """Enroll a person's face from a provided frame or the live DOFBOT camera stream."""
@@ -156,3 +201,18 @@ class PerceptionAgent:
         known = [f for f in faces if f.is_known]
         pool = known if known else faces
         return max(pool, key=lambda f: f.w * f.h)
+
+    @staticmethod
+    def _select_object_target(
+        objects: list[ObjectDetection],
+        label_filter: str | None = None,
+    ) -> ObjectDetection | None:
+        if not objects:
+            return None
+        if label_filter:
+            wanted = label_filter.strip().lower()
+            matching = [o for o in objects if wanted in o.label.lower()]
+            return matching[0] if matching else None
+        # Prefer named YOLO objects over generic motion cues
+        named = [o for o in objects if o.source == "yolo"]
+        return named[0] if named else objects[0]

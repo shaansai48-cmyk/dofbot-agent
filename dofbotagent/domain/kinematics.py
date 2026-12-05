@@ -16,23 +16,25 @@ class PIDState:
     prev_error: float = 0.0
 
 
-# Multi-elevation room sweep waypoints `[s1, s2, s3, s4, s5, s6]`
-# Prioritizes sofa/chair/standing heights first, then mid-level and high-standing.
+# Smooth serpentine multi-elevation room sweep waypoints `[s1, s2, s3, s4, s5, s6]`
+# Uses gentle ~30° pan increments (never abrupt 100° jumps!) across seated, standing & desk heights.
 HUMAN_SEARCH_WAYPOINTS: list[list[int]] = [
-    # Row 1: Sofa / chair seated height (tilted upward)
-    [90, 115, 45, 60, 90, 30],
-    [125, 115, 45, 60, 90, 30],
-    [155, 115, 45, 60, 90, 30],
-    [55, 115, 45, 60, 90, 30],
-    [25, 115, 45, 60, 90, 30],
-    # Row 2: Standing / high elevation
-    [35, 100, 60, 75, 90, 30],
-    [90, 100, 60, 75, 90, 30],
-    [145, 100, 60, 75, 90, 30],
-    # Row 3: Desk / forward level
-    [140, 125, 25, 45, 90, 30],
-    [90, 125, 25, 45, 90, 30],
-    [40, 125, 25, 45, 90, 30],
+    # Row 1: Sofa / chair seated height (tilted slightly upward, smooth left->right sweep)
+    [90, 114, 45, 60, 90, 30],
+    [120, 114, 45, 60, 90, 30],
+    [148, 114, 45, 60, 90, 30],
+    [120, 114, 45, 60, 90, 30],
+    [90, 114, 45, 60, 90, 30],
+    [60, 114, 45, 60, 90, 30],
+    [32, 114, 45, 60, 90, 30],
+    # Row 2: Standing / high elevation (smooth right->left sweep)
+    [45, 102, 58, 72, 90, 30],
+    [90, 102, 58, 72, 90, 30],
+    [135, 102, 58, 72, 90, 30],
+    # Row 3: Desk / forward level (smooth left->right sweep)
+    [125, 124, 28, 46, 90, 30],
+    [90, 124, 28, 46, 90, 30],
+    [55, 124, 28, 46, 90, 30],
 ]
 
 
@@ -98,11 +100,27 @@ class VisualServoPID:
         return self.current_joints()
 
     def next_search_waypoint(self) -> list[int]:
-        """Advance to the next multi-elevation room-scan waypoint to locate a human."""
+        """Advance to the next smooth multi-elevation room-scan waypoint to locate a target."""
         wp = list(HUMAN_SEARCH_WAYPOINTS[self._search_idx % len(HUMAN_SEARCH_WAYPOINTS)])
         self._search_idx = (self._search_idx + 1) % len(HUMAN_SEARCH_WAYPOINTS)
         self.reset(wp)
         return wp
+
+    def next_search_waypoint_with_duration(self, current_pose: list[int] | None = None) -> tuple[list[int], int]:
+        """Return `(waypoint, smooth_duration_ms)` scaled dynamically to angular travel distance."""
+        prev = list(current_pose) if (current_pose and len(current_pose) == 6) else self.current_joints()
+        wp = self.next_search_waypoint()
+        max_delta = max(abs(wp[i] - prev[i]) for i in range(6))
+        duration_ms = int(max(650, min(1400, 480 + max_delta * 14)))
+        return wp, duration_ms
+
+    def align_search_to_pan(self, pan_deg: float) -> None:
+        """Pick the search waypoint nearest to current pan so resuming search never snaps backward."""
+        best_idx = min(
+            range(len(HUMAN_SEARCH_WAYPOINTS)),
+            key=lambda i: abs(HUMAN_SEARCH_WAYPOINTS[i][0] - pan_deg),
+        )
+        self._search_idx = (best_idx + 1) % len(HUMAN_SEARCH_WAYPOINTS)
 
     def reset_search(self) -> None:
         self._search_idx = 0

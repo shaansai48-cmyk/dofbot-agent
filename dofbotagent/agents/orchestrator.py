@@ -11,6 +11,7 @@ import time
 
 import numpy as np
 
+from dofbotagent.agents.dog_behavior import DogBehaviorEngine
 from dofbotagent.agents.executor_agent import ExecutorAgent
 from dofbotagent.agents.perception_agent import PerceptionAgent
 from dofbotagent.agents.planner_agent import PlannerAgent
@@ -24,6 +25,11 @@ from dofbotagent.domain.models import (
     MotionPlan,
     MotionStep,
     VisionState,
+)
+from dofbotagent.domain.visual_engine import (
+    DynamicVisualController,
+    VisualMotionCalculation,
+    VisualTargetObservation,
 )
 from dofbotagent.infrastructure.camera_stream import RobotCameraStream
 from dofbotagent.infrastructure.face_recognizer import LocalFaceRecognizer
@@ -63,19 +69,50 @@ class DofbotMultiAgentOrchestrator:
         self.safety = SafetyAgent(self.config)
         self.executor = ExecutorAgent(self.transport)
 
-        # Closed-loop local facial recognition tracking & human search state
+        # Dynamic visual calculation engine & Sitting Dog companion behavior engine
+        self.visual_engine: DynamicVisualController = self.planner.visual_engine
+        self.dog_behavior = DogBehaviorEngine(self.config, self.visual_engine)
+
+        # Closed-loop local facial recognition tracking, find-object, & Dog Mode state
         self._track_stop = threading.Event()
         self._track_thread: threading.Thread | None = None
         self.tracking_active: bool = False
         self.search_active: bool = False
+        self.dog_active: bool = False
         self.tracking_target_name: str | None = None
+        self.find_object_label: str | None = None
         self.greet_on_recognize: bool = False
         self._greeted_identities: dict[str, float] = {}
         self._greet_cooldown_s: float = 20.0
+        self._last_seen_target_ts: float = 0.0
         self._last_seen_human_ts: float = 0.0
         self._last_search_step_ts: float = 0.0
-        self._search_step_interval_s: float = 1.4
-        self._search_resume_after_lost_s: float = 3.0
+        self._search_step_interval_s: float = 1.6
+        self._search_resume_after_lost_s: float = 2.4
+        self._was_searching_last_tick: bool = False
+
+    def calculate_visual_motion(
+        self,
+        observation: VisualTargetObservation,
+        *,
+        current_pose: list[int] | None = None,
+        from_search: bool = False,
+        bypass_settle: bool = False,
+        commit_state: bool = False,
+    ) -> VisualMotionCalculation:
+        """
+        Public Dynamic Visual Calculation API: dynamically computes smooth 6-DOF motion
+        parameters (FOV angular error, distance-adaptive gain, hysteresis lock, duration,
+        and recommended joints) from image-recognition data.
+        """
+        pose = current_pose if current_pose is not None else list(self.executor.current_pose)
+        return self.visual_engine.compute(
+            observation,
+            current_pose=pose,
+            from_search=from_search,
+            bypass_settle=bypass_settle,
+            commit_state=commit_state,
+        )
 
     def describe_live_scene(
         self,
@@ -107,7 +144,7 @@ class DofbotMultiAgentOrchestrator:
             pass
         if pose and len(pose) == 6:
             self.executor.current_pose = list(pose)
-            self.planner.pid.reset(pose)
+            self.planner.sync_tracking_pose(pose)
         return f"Hardware ready: torque ON, live pose={self.executor.current_pose} ({res_t.message})"
 
     def execute_text(
@@ -148,18 +185,33 @@ class DofbotMultiAgentOrchestrator:
                     message=msg,
                 )
             if step.action == ActionType.SEARCH_START:
-                msg = self.start_tracking(target_name=step.target_name, auto_search=True, start_searching_immediately=True)
+                target = step.target_name
+                enrolled = set(self.recognizer.enrolled_names())
+                if target and target.lower() in enrolled:
+                    msg = self.start_tracking(
+                        target_name=target,
+                        auto_search=True,
+                        start_searching_immediately=True,
+                    )
+                else:
+                    msg = self.start_tracking(
+                        target_name=None,
+                        find_object_label=target,
+                        auto_search=True,
+                        start_searching_immediately=True,
+                    )
                 if own_tracer:
                     tracer.complete("COMPLETED")
                 return ExecutionResult(
                     success=True,
                     current_pose=list(self.executor.current_pose),
                     estop_active=self.executor.estop_active,
-                    active_scenario="human_search",
+                    active_scenario="object_search" if self.find_object_label else "human_search",
                     message=msg,
                 )
             if step.action == ActionType.SEARCH_STOP:
                 self.search_active = False
+                self.find_object_label = None
                 if own_tracer:
                     tracer.complete("COMPLETED")
                 return ExecutionResult(
@@ -167,7 +219,29 @@ class DofbotMultiAgentOrchestrator:
                     current_pose=list(self.executor.current_pose),
                     estop_active=self.executor.estop_active,
                     active_scenario=self.executor.active_scenario,
-                    message="⏹️ Human search sweep paused.",
+                    message="⏹️ Search sweep paused.",
+                )
+            if step.action == ActionType.DOG_START:
+                msg = self.start_dog_mode()
+                if own_tracer:
+                    tracer.complete("COMPLETED")
+                return ExecutionResult(
+                    success=True,
+                    current_pose=list(self.executor.current_pose),
+                    estop_active=self.executor.estop_active,
+                    active_scenario="dog_mode",
+                    message=msg,
+                )
+            if step.action == ActionType.DOG_STOP:
+                msg = self.stop_dog_mode()
+                if own_tracer:
+                    tracer.complete("COMPLETED")
+                return ExecutionResult(
+                    success=True,
+                    current_pose=list(self.executor.current_pose),
+                    estop_active=self.executor.estop_active,
+                    active_scenario=self.executor.active_scenario,
+                    message=msg,
                 )
             if step.action == ActionType.TRACK_STOP:
                 msg = self.stop_tracking()
@@ -215,7 +289,11 @@ class DofbotMultiAgentOrchestrator:
     ) -> ExecutionResult:
         """Manually nudge camera pan/tilt (used by GUI arrows, WASD, or click-to-look)."""
         self.search_active = False
+        self.dog_active = False
+        self.dog_behavior.stop()
         joints = self.planner.pid.nudge(delta_pan=delta_pan, delta_tilt=delta_tilt)
+        self.visual_engine.sync_pose(joints, clear_filter=True)
+        self.visual_engine.mark_motion_sent(duration_ms)
         plan = MotionPlan(
             intent_summary=f"Manual nudge (d_pan={delta_pan:+.1f}°, d_tilt={delta_tilt:+.1f}°) -> {joints}",
             steps=[MotionStep(action=ActionType.MOVE_ALL, angles=joints, duration_ms=duration_ms)],
@@ -229,39 +307,118 @@ class DofbotMultiAgentOrchestrator:
         )
         return self.executor.execute(verdict)
 
+    def dog_tick(
+        self,
+        frame: np.ndarray | None = None,
+        *,
+        now: float | None = None,
+        tracer: PipelineTracer | None = None,
+    ) -> tuple[VisionState, ExecutionResult | None]:
+        """Execute one sitting-dog companion cycle (L1 Perception -> DogBehaviorEngine -> L3 Safety -> L4 Execute)."""
+        ts = time.monotonic() if now is None else now
+        moving = self.visual_engine.is_settling(now=ts)
+        if frame is not None:
+            vstate = self.perception.analyze_frame(
+                frame,
+                detect_humans=True,
+                detect_objects=True,
+                camera_moving=moving,
+                tracer=tracer,
+            )
+        else:
+            vstate, _ = self.perception.perceive_live(
+                camera_moving=moving,
+                tracer=tracer,
+            )
+
+        if self.executor.estop_active:
+            return vstate, None
+
+        plan = self.dog_behavior.tick(
+            vstate,
+            current_pose=self.executor.current_pose,
+            now=ts,
+            tracer=tracer,
+        )
+        if plan is None or not plan.steps:
+            return vstate, None
+
+        verdict = self.safety.review(
+            plan,
+            current_pose=self.executor.current_pose,
+            estop_active=self.executor.estop_active,
+            tracer=tracer,
+        )
+        res = self.executor.execute(verdict, tracer=tracer)
+        if res.success and res.current_pose:
+            self.planner.pid.reset(res.current_pose)
+        return vstate, res
+
     def tracking_tick(
         self,
         frame: np.ndarray | None = None,
         *,
         target_name: str | None = None,
+        now: float | None = None,
         tracer: PipelineTracer | None = None,
     ) -> tuple[VisionState, ExecutionResult | None]:
         """
-        Execute one closed-loop L1 -> L2 -> L3 -> L4 visual-servoing & human-search cycle:
-        1. L1 Perception detects & recognizes faces (and HOG human body cues if no face yet).
-        2. If a face/human is seen -> PID locks onto them (and optionally greets known identity).
-        3. If NO human is seen and `search_active` is ON -> smoothly sweeps multi-elevation room
-           waypoints (tilted UP for sofa/standing height first) until a human/face is acquired!
+        Execute one closed-loop L1 -> L2 -> L3 -> L4 visual-servoing, follow-on-find, or Dog Mode cycle:
+        1. If Dog Mode is active -> delegates to `dog_tick()` (organic sitting-dog behavior).
+        2. L1 Perception detects faces, humans (YOLO11-pose), and recognized objects (YOLO11n / motion).
+        3. If a face, human, or recognized object (in find mode) is seen -> `DynamicVisualController`
+           smoothly follows it with hysteresis lock & move-settle latency compensation!
+        4. If nothing is visible and `search_active` is ON -> smoothly glances in the last target's
+           continuation direction or advances gentle serpentine multi-elevation room waypoints.
         """
+        if self.dog_active:
+            return self.dog_tick(frame=frame, now=now, tracer=tracer)
+
+        ts = time.monotonic() if now is None else now
         effective_target = target_name if target_name is not None else self.tracking_target_name
+        allow_objects = self.search_active or (self.find_object_label is not None)
+        moving = self.visual_engine.is_settling(now=ts)
+
         if frame is not None:
-            vstate = self.perception.analyze_frame(frame, target_name=effective_target, tracer=tracer)
+            vstate = self.perception.analyze_frame(
+                frame,
+                target_name=effective_target,
+                target_object_label=self.find_object_label,
+                detect_humans=True,
+                detect_objects=allow_objects,
+                camera_moving=moving,
+                tracer=tracer,
+            )
         else:
-            vstate, _ = self.perception.perceive_live(target_name=effective_target, tracer=tracer)
+            vstate, _ = self.perception.perceive_live(
+                target_name=effective_target,
+                target_object_label=self.find_object_label,
+                camera_moving=moving,
+                tracer=tracer,
+            )
 
         if self.executor.estop_active:
             return vstate, None
 
-        now = time.monotonic()
+        # Determine whether a followable target is present
+        has_object_target = allow_objects and (vstate.target_object is not None)
+        has_human_or_face = (vstate.target_face is not None) or (vstate.target_human is not None)
+        has_any_target = (
+            has_object_target
+            if self.find_object_label
+            else (has_human_or_face or has_object_target)
+        )
 
-        # Case 1: Face or human cue found -> lock & track!
-        if vstate.target_face is not None or vstate.target_human is not None:
-            self._last_seen_human_ts = now
+        # Case 1: Face, human, or recognized object found -> smooth dynamic handoff & follow!
+        if has_any_target:
+            self._last_seen_target_ts = ts
+            if has_human_or_face:
+                self._last_seen_human_ts = ts
 
             # Optional autonomous greeting when a known face is recognized OR human waves at robot!
             if self.greet_on_recognize and vstate.target_human is not None and vstate.target_human.is_waving:
-                if (now - self._greeted_identities.get("__wave__", 0.0)) >= 10.0:
-                    self._greeted_identities["__wave__"] = now
+                if (ts - self._greeted_identities.get("__wave__", 0.0)) >= 10.0:
+                    self._greeted_identities["__wave__"] = ts
                     wave_plan = MotionPlan(
                         intent_summary="Human waving detected by YOLO11-pose -> waving back!",
                         steps=[
@@ -280,8 +437,8 @@ class DofbotMultiAgentOrchestrator:
 
             if self.greet_on_recognize and vstate.target_face is not None and vstate.target_face.is_known:
                 ident = vstate.target_face.identity
-                if (now - self._greeted_identities.get(ident, 0.0)) >= self._greet_cooldown_s:
-                    self._greeted_identities[ident] = now
+                if (ts - self._greeted_identities.get(ident, 0.0)) >= self._greet_cooldown_s:
+                    self._greeted_identities[ident] = ts
                     greet_plan = MotionPlan(
                         intent_summary=f"Recognized '{ident}' -> green RGB + nod greeting",
                         steps=[
@@ -298,7 +455,18 @@ class DofbotMultiAgentOrchestrator:
                     )
                     return vstate, self.executor.execute(verdict, tracer=tracer)
 
-            plan = self.planner.plan_visual_tracking_step(vstate, tracer=tracer)
+            from_search = self._was_searching_last_tick
+            plan = self.planner.plan_visual_tracking_step(
+                vstate,
+                allow_human_cue=True,
+                allow_object_cue=allow_objects,
+                preferred_object_label=self.find_object_label,
+                from_search=from_search,
+                current_pose=self.executor.current_pose,
+                now=ts,
+                tracer=tracer,
+            )
+            self._was_searching_last_tick = False
             if not plan.steps:
                 return vstate, None
             verdict = self.safety.review(
@@ -307,15 +475,25 @@ class DofbotMultiAgentOrchestrator:
                 estop_active=self.executor.estop_active,
                 tracer=tracer,
             )
-            return vstate, self.executor.execute(verdict, tracer=tracer)
+            res = self.executor.execute(verdict, tracer=tracer)
+            if res.success and res.current_pose:
+                self.planner.pid.align_search_to_pan(float(res.current_pose[0]))
+            return vstate, res
 
-        # Case 2: No face/human visible -> autonomous multi-elevation room search if enabled
+        # Case 2: No target visible -> smooth serpentine room search if enabled
         if self.search_active:
-            lost_for = now - self._last_seen_human_ts if self._last_seen_human_ts > 0 else 999.0
-            since_step = now - self._last_search_step_ts
-            if lost_for >= self._search_resume_after_lost_s and since_step >= self._search_step_interval_s:
-                self._last_search_step_ts = now
-                sweep_plan = self.planner.plan_search_sweep_step(tracer=tracer)
+            last_seen = max(self._last_seen_target_ts, self._last_seen_human_ts)
+            lost_for = (ts - last_seen) if last_seen > 0 else 999.0
+            since_step = ts - self._last_search_step_ts
+            can_step = (self._last_search_step_ts == 0.0) or (not moving)
+            if can_step and lost_for >= self._search_resume_after_lost_s and since_step >= self._search_step_interval_s:
+                self._last_search_step_ts = ts
+                self._was_searching_last_tick = True
+                sweep_plan = self.planner.plan_search_sweep_step(
+                    current_pose=self.executor.current_pose,
+                    now=ts,
+                    tracer=tracer,
+                )
                 verdict = self.safety.review(
                     sweep_plan,
                     current_pose=self.executor.current_pose,
@@ -330,17 +508,23 @@ class DofbotMultiAgentOrchestrator:
         self,
         *,
         target_name: str | None = None,
+        find_object_label: str | None = None,
         greet_on_recognize: bool = False,
         auto_search: bool = True,
         start_searching_immediately: bool = False,
     ) -> str:
-        """Start background local facial recognition + PID arm tracking (+ optional human search)."""
+        """Start background smooth visual tracking (+ optional find-human / find-object sweep)."""
+        self.dog_active = False
+        self.dog_behavior.stop()
         self.tracking_target_name = target_name.lower() if target_name else None
+        self.find_object_label = find_object_label.lower() if find_object_label else None
         self.greet_on_recognize = greet_on_recognize
         self.search_active = auto_search
         if start_searching_immediately:
+            self._last_seen_target_ts = 0.0
             self._last_seen_human_ts = 0.0
             self._last_search_step_ts = 0.0
+            self._was_searching_last_tick = True
             self.planner.pid.reset_search()
         self.camera.start()
 
@@ -359,11 +543,12 @@ class DofbotMultiAgentOrchestrator:
             estop_active=self.executor.estop_active,
         )
         self.executor.execute(verdict)
-        self.planner.pid.reset(self.executor.current_pose)
+        self.planner.sync_tracking_pose(self.executor.current_pose)
 
+        target_desc = self.find_object_label or self.tracking_target_name or "any"
         if self._track_thread is not None and self._track_thread.is_alive():
             self.tracking_active = True
-            return f"🎯 Updated local tracking (target='{self.tracking_target_name or 'any'}', search={'ON' if auto_search else 'OFF'})."
+            return f"🎯 Updated smooth visual tracking (target='{target_desc}', find={'ON' if auto_search else 'OFF'})."
 
         self._track_stop.clear()
         self.tracking_active = True
@@ -374,19 +559,63 @@ class DofbotMultiAgentOrchestrator:
         )
         self._track_thread.start()
         return (
-            f"🎯 Local facial recognition tracking STARTED "
-            f"(target='{self.tracking_target_name or 'any'}', auto-find-human={'ON' if auto_search else 'OFF'})."
+            f"🎯 Smooth dynamic tracking STARTED "
+            f"(target='{target_desc}', auto-find={'ON' if auto_search else 'OFF'})."
         )
 
-    def stop_tracking(self) -> str:
-        was_active = self.tracking_active or self.search_active
+    def start_dog_mode(self, *, start_background_worker: bool = True) -> str:
+        """Start sitting Dog Mode (lifelike curious companion looking around at humans & things)."""
         self.tracking_active = False
         self.search_active = False
+        self.find_object_label = None
+        self.dog_active = True
+        self.camera.start()
+
+        sit_plan = self.dog_behavior.reset()
+        verdict = self.safety.review(
+            sit_plan,
+            current_pose=self.executor.current_pose,
+            estop_active=self.executor.estop_active,
+        )
+        self.executor.execute(verdict)
+        self.planner.pid.reset(self.executor.current_pose)
+
+        if start_background_worker and (self._track_thread is None or not self._track_thread.is_alive()):
+            self._track_stop.clear()
+            self._track_thread = threading.Thread(
+                target=self._tracking_worker,
+                name="dofbot-dog-mode",
+                daemon=True,
+            )
+            self._track_thread.start()
+        return (
+            "🐕 Sitting Dog Mode STARTED — DOFBOT is seated upright, looking around at humans & things "
+            "(with curious head-tilts and happy greetings for known faces)."
+        )
+
+    def stop_dog_mode(self) -> str:
+        was_dog = self.dog_active
+        self.dog_active = False
+        self.dog_behavior.stop()
+        if not self.tracking_active and not self.search_active:
+            self._track_stop.set()
+            if self._track_thread is not None:
+                self._track_thread.join(timeout=2.0)
+                self._track_thread = None
+        return "⏹️ Sitting Dog Mode stopped." if was_dog else "Sitting Dog Mode was already idle."
+
+    def stop_tracking(self) -> str:
+        was_active = self.tracking_active or self.search_active or self.dog_active
+        self.tracking_active = False
+        self.search_active = False
+        self.dog_active = False
+        self.find_object_label = None
+        self.dog_behavior.stop()
         self._track_stop.set()
         if self._track_thread is not None:
             self._track_thread.join(timeout=2.0)
             self._track_thread = None
-        return "⏹️ Local face tracking & human search stopped." if was_active else "Local face tracking was already idle."
+        return "⏹️ Tracking, search, and Dog Mode stopped." if was_active else "Tracking was already idle."
 
     def _tracking_worker(self) -> None:
         while not self._track_stop.is_set():
@@ -407,9 +636,15 @@ class DofbotMultiAgentOrchestrator:
         estop = self.executor.estop_active
         light = "🔴 RED" if estop else ("🟢 GREEN" if robot_ok else "🟡 STANDBY")
         mode = "DRY-RUN" if self.config.dry_run else f"{self.config.host}:{self.config.tcp_port}"
+        if self.dog_active:
+            behavior_str = f"Dog=ON({self.dog_behavior.mood.value})"
+        elif self.tracking_active:
+            behavior_str = f"Track=ON({self.find_object_label or self.tracking_target_name or 'any'})"
+        else:
+            behavior_str = "Track=OFF"
         ticker = (
             f"{light} | DOFBOT({mode}) | Pose={self.executor.current_pose} | "
-            f"Track={'ON(' + (self.tracking_target_name or 'any') + ')' if self.tracking_active else 'OFF'} | "
+            f"{behavior_str} | "
             f"Cam={'LIVE ' + str(self.camera.fps) + 'fps' if cam_ok else 'IDLE'} | "
             f"Faces={self.recognizer.enrolled_names()}"
         )
@@ -419,6 +654,9 @@ class DofbotMultiAgentOrchestrator:
             "camera_connected": cam_ok,
             "estop_active": estop,
             "tracking_active": self.tracking_active,
+            "dog_active": self.dog_active,
+            "dog_mood": self.dog_behavior.mood.value if self.dog_active else "idle",
+            "visual_locked": bool(self.planner.last_visual_calc and self.planner.last_visual_calc.is_locked),
             "pose": list(self.executor.current_pose),
             "enrolled_faces": self.recognizer.enrolled_names(),
             "vision_backend": self.recognizer.backend_name,

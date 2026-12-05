@@ -27,22 +27,30 @@ class DofbotConfig:
     joint_max: tuple[int, int, int, int, int, int] = (180, 180, 180, 180, 270, 180)
     min_move_ms: int = 120
     max_move_ms: int = 5000
-    max_tracking_step_deg: float = 12.0
+    max_tracking_step_deg: float = 10.0
 
-    # Visual servoing / PID tracking configuration (640x480 camera frame)
+    # Visual servoing / Dynamic Visual Calculation API configuration (640x480 camera frame)
     frame_width: int = 640
     frame_height: int = 480
-    pid_kp_x: float = 0.045
-    pid_ki_x: float = 0.002
-    pid_kd_x: float = 0.012
-    pid_kp_y: float = 0.055
-    pid_ki_y: float = 0.002
-    pid_kd_y: float = 0.012
-    deadband_px: int = 28
-    track_interval_s: float = 0.18
-    track_move_ms: int = 220
+    camera_hfov_deg: float = 58.0
+    camera_vfov_deg: float = 44.0
+    pid_kp_x: float = 0.036
+    pid_ki_x: float = 0.001
+    pid_kd_x: float = 0.010
+    pid_kp_y: float = 0.042
+    pid_ki_y: float = 0.001
+    pid_kd_y: float = 0.010
+    deadband_px: int = 32
+    deadband_enter_px: int = 32
+    deadband_exit_px: int = 60
+    ema_alpha_min: float = 0.28
+    ema_alpha_max: float = 0.58
+    camera_latency_s: float = 0.22
+    target_memory_s: float = 1.6
+    track_interval_s: float = 0.24
+    track_move_ms: int = 320
 
-    # Local vision models (OpenCV YuNet + SFace CUDA + YOLO11n-pose CUDA + MediaPipe fallback)
+    # Local vision models (YuNet + SFace CUDA + YOLO11n-pose CUDA + YOLO11n objects CUDA + MediaPipe fallback)
     yunet_model_path: str = field(
         default_factory=lambda: str(MODELS_DIR / "face_detection_yunet_2023mar.onnx")
     )
@@ -55,10 +63,15 @@ class DofbotConfig:
     yolo_pose_model_path: str = field(
         default_factory=lambda: str(MODELS_DIR / "yolo11n-pose.pt")
     )
+    yolo_object_model_path: str = field(
+        default_factory=lambda: str(MODELS_DIR / "yolo11n.pt")
+    )
     use_gpu: bool = True
     face_db_path: str = field(default_factory=lambda: str(FACES_DIR / "embeddings.json"))
     face_score_threshold: float = 0.72
     face_similarity_threshold: float = 0.363
+    object_score_threshold: float = 0.42
+    motion_saliency_threshold: float = 14.0
 
     # Optional LLM & VLM settings (Cloud Gemini -> Local Ollama GPU failover)
     gemini_api_key: str = ""
@@ -102,7 +115,7 @@ class DofbotConfig:
             face_similarity_threshold=float(
                 os.environ.get("DOFBOT_FACE_SIMILARITY_THRESHOLD", "0.363")
             ),
-            track_interval_s=float(os.environ.get("DOFBOT_TRACK_INTERVAL_S", "0.18")),
+            track_interval_s=float(os.environ.get("DOFBOT_TRACK_INTERVAL_S", "0.24")),
             gemini_api_key=os.environ.get("GEMINI_API_KEY", ""),
             gemini_model=os.environ.get("DOFBOT_GEMINI_MODEL", "gemini-2.5-flash"),
             ollama_model=os.environ.get("DOFBOT_OLLAMA_MODEL", "qwen2.5-coder:14b"),

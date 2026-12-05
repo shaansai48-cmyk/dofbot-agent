@@ -20,10 +20,18 @@ import numpy as np
 os.environ["DOFBOT_DISABLE_TRACE_FILE"] = "1"
 os.environ["DOFBOT_QUIET_TRACE"] = "1"
 
+from dofbotagent.agents.dog_behavior import DogBehaviorEngine, DogMood
 from dofbotagent.agents.orchestrator import DofbotMultiAgentOrchestrator
 from dofbotagent.config import DofbotConfig
 from dofbotagent.domain.kinematics import VisualServoPID
-from dofbotagent.domain.models import ActionType, FaceDetection, MotionPlan, MotionStep, VisionState
+from dofbotagent.domain.models import (
+    ActionType,
+    FaceDetection,
+    MotionPlan,
+    MotionStep,
+    ObjectDetection,
+    VisionState,
+)
 from dofbotagent.domain.protocol import (
     decode_read_all,
     encode_home,
@@ -33,6 +41,10 @@ from dofbotagent.domain.protocol import (
     encode_servo,
     encode_servo6,
     encode_torque,
+)
+from dofbotagent.domain.visual_engine import (
+    DynamicVisualController,
+    VisualTargetObservation,
 )
 from dofbotagent.infrastructure.camera_stream import RobotCameraStream
 from dofbotagent.infrastructure.face_recognizer import LocalFaceRecognizer
@@ -238,6 +250,210 @@ class TestMJPEGCameraStreamAndRecognizer(unittest.TestCase):
                 blank, faces, None, humans=humans, fps=30.0, tracking_active=True, gpu_label="CUDA"
             )
             self.assertEqual(hud.shape, blank.shape)
+
+
+class TestDynamicVisualEngine(unittest.TestCase):
+    def test_hysteresis_deadband_prevents_center_hunting(self):
+        cfg = DofbotConfig(dry_run=True, enable_llm_planner=False, use_gpu=False)
+        ctrl = DynamicVisualController(cfg)
+        ctrl.sync_pose([90, 120, 38, 47, 90, 30])
+
+        # Center face -> enters hysteresis lock
+        t = 100.0
+        obs_center = VisualTargetObservation(kind="face", label="owner", cx=325.0, cy=242.0, w=110, h=110)
+        calc0 = ctrl.compute(obs_center, now=t)
+        self.assertFalse(calc0.should_move)
+        self.assertTrue(calc0.is_locked)
+        self.assertEqual(calc0.reason, "locked_in_deadband")
+
+        # Jitter +/-22px around center (outside enter=32 only if unsmoothed, well inside exit=60)
+        for i, jitter_x in enumerate((342.0, 298.0, 345.0, 296.0, 340.0, 300.0)):
+            t += 0.3
+            c = ctrl.compute(
+                VisualTargetObservation(kind="face", label="owner", cx=jitter_x, cy=238.0, w=110, h=110),
+                now=t,
+            )
+            self.assertFalse(c.should_move, f"Step {i} should remain locked without micro-twitching")
+            self.assertTrue(c.is_locked)
+
+        # Genuine large movement outside exit threshold -> smoothly unlocks and pans right
+        t += 0.3
+        c_far = ctrl.compute(
+            VisualTargetObservation(kind="face", label="owner", cx=520.0, cy=240.0, w=110, h=110),
+            now=t,
+        )
+        self.assertTrue(c_far.should_move)
+        self.assertFalse(c_far.is_locked)
+        self.assertLess(c_far.delta_pan_deg, 0.0)
+        self.assertLess(c_far.recommended_joints[0], 90)
+
+        # Stale MJPEG frame arriving right after move -> suppressed by move-settle window
+        c_stale = ctrl.compute(
+            VisualTargetObservation(kind="face", label="owner", cx=515.0, cy=240.0, w=110, h=110),
+            now=t + 0.12,
+        )
+        self.assertFalse(c_stale.should_move)
+        self.assertEqual(c_stale.reason, "settling_after_move")
+
+    def test_distance_adaptive_gain_and_follow_object_in_find_mode(self):
+        cfg = DofbotConfig(dry_run=True, enable_llm_planner=False, use_gpu=False)
+        ctrl_close = DynamicVisualController(cfg)
+        ctrl_far = DynamicVisualController(cfg)
+        ctrl_close.sync_pose([90, 120, 38, 47, 90, 30])
+        ctrl_far.sync_pose([90, 120, 38, 47, 90, 30])
+
+        c_close = ctrl_close.compute(
+            VisualTargetObservation(kind="face", label="owner", cx=180.0, cy=240.0, w=230, h=230),
+            now=10.0,
+        )
+        c_far = ctrl_far.compute(
+            VisualTargetObservation(kind="face", label="owner", cx=180.0, cy=240.0, w=50, h=50),
+            now=10.0,
+        )
+        self.assertLess(c_close.adaptive_gain_x, c_far.adaptive_gain_x)
+
+        # Find mode: recognized object triggers immediate next camera movement toward the object
+        sim = SimulatedDofbotClient(initial_pose=[90, 114, 45, 60, 90, 30])
+        orch = DofbotMultiAgentOrchestrator(config=cfg, transport=sim)
+        try:
+            orch.search_active = True
+            orch.planner.sync_tracking_pose(sim.pose)
+            cup = ObjectDetection(
+                x=70, y=140, w=80, h=90, cx=110.0, cy=185.0, confidence=0.88, label="cup", class_id=41, source="yolo"
+            )
+            vstate = VisionState(
+                stream_connected=True,
+                frame_width=640,
+                frame_height=480,
+                objects=[cup],
+                target_object=cup,
+                active_target_kind="object",
+            )
+            plan = orch.planner.plan_visual_tracking_step(
+                vstate,
+                allow_object_cue=True,
+                from_search=True,
+                current_pose=sim.pose,
+                now=50.0,
+            )
+            self.assertEqual(len(plan.steps), 1)
+            self.assertIn("cup", plan.intent_summary)
+            verdict = orch.safety.review(plan, current_pose=sim.pose, estop_active=False)
+            res = orch.executor.execute(verdict)
+            self.assertTrue(res.success)
+            self.assertGreater(sim.pose[0], 90)  # panned left toward cup at cx=110
+        finally:
+            orch.shutdown()
+
+    def test_motion_saliency_detector_catches_room_movement(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = DofbotConfig(dry_run=True, use_gpu=False, face_db_path=os.path.join(tmp, "db.json"))
+            rec = LocalFaceRecognizer(cfg)
+            f1 = np.zeros((480, 640, 3), dtype=np.uint8)
+            f2 = np.zeros((480, 640, 3), dtype=np.uint8)
+            cv2.rectangle(f2, (420, 120), (560, 320), (240, 240, 240), -1)
+
+            objs1, score1 = rec.detect_objects(f1, include_motion=True)
+            self.assertEqual(score1, 0.0)
+            objs2, score2 = rec.detect_objects(f2, include_motion=True)
+            self.assertGreater(score2, 5.0)
+            self.assertTrue(any(o.source == "motion" for o in objs2))
+
+
+class TestDogModeBehavior(unittest.TestCase):
+    def test_dog_mode_lifecycle_object_head_tilt_and_happy_greet(self):
+        cfg = DofbotConfig(dry_run=True, enable_llm_planner=False, use_gpu=False)
+        sim = SimulatedDofbotClient(initial_pose=[90, 90, 90, 90, 90, 90])
+        orch = DofbotMultiAgentOrchestrator(config=cfg, transport=sim)
+        try:
+            # Verify deterministic parser & HUD button
+            self.assertEqual(LocalFaceRecognizer.hit_test_button(595, 450), "dog")
+            dog_plan = orch.planner.plan_from_text("act like a dog", current_pose=sim.pose)
+            self.assertEqual(dog_plan.steps[0].action, ActionType.DOG_START)
+
+            dog = DogBehaviorEngine(cfg, orch.visual_engine, seed=42)
+            t = 200.0
+            init_plan = dog.reset(now=t)
+            v_init = orch.safety.review(init_plan, current_pose=sim.pose, estop_active=False)
+            self.assertEqual(v_init.status, "APPROVED")
+            orch.executor.execute(v_init)
+            self.assertEqual(sim.pose, [90, 112, 42, 62, 90, 35])
+
+            # 1. Empty room after dwell -> organic sitting-dog room glance
+            t += 5.0
+            empty_vs = VisionState(stream_connected=True, frame_width=640, frame_height=480)
+            glance_plan = dog.tick(empty_vs, current_pose=sim.pose, now=t)
+            self.assertIsNotNone(glance_plan)
+            v_gl = orch.safety.review(glance_plan, current_pose=sim.pose, estop_active=False)
+            self.assertNotEqual(v_gl.status, "VETOED")
+            orch.executor.execute(v_gl)
+            self.assertEqual(dog.mood, DogMood.SITTING_SCAN)
+
+            # 2. Centered interesting object -> curious dog head-tilt on wrist roll (S5 != 90)!
+            t += 3.0
+            bottle = ObjectDetection(
+                x=295, y=200, w=50, h=80, cx=320.0, cy=240.0, confidence=0.91, label="bottle", class_id=39, source="yolo"
+            )
+            obj_vs = VisionState(
+                stream_connected=True,
+                frame_width=640,
+                frame_height=480,
+                objects=[bottle],
+                target_object=bottle,
+                active_target_kind="object",
+            )
+            tilt_plan = dog.tick(obj_vs, current_pose=sim.pose, now=t)
+            self.assertIsNotNone(tilt_plan)
+            self.assertEqual(dog.mood, DogMood.HEAD_TILT)
+            v_tilt = orch.safety.review(tilt_plan, current_pose=sim.pose, estop_active=False)
+            self.assertNotEqual(v_tilt.status, "VETOED")
+            orch.executor.execute(v_tilt)
+            self.assertNotEqual(sim.pose[4], 90)  # S5 tilted inquisitively!
+
+            # After hold duration, dog straightens head back to S5=90
+            t += 2.0
+            level_plan = dog.tick(obj_vs, current_pose=sim.pose, now=t)
+            self.assertIsNotNone(level_plan)
+            orch.executor.execute(orch.safety.review(level_plan, current_pose=sim.pose, estop_active=False))
+            self.assertEqual(sim.pose[4], 90)
+
+            # 3. Known enrolled human appears -> joyful happy greeting (green LED + wiggle)
+            t += 2.0
+            owner_face = FaceDetection(
+                x=260, y=180, w=120, h=120, cx=320.0, cy=240.0,
+                confidence=0.96, identity="owner", similarity=0.68, is_known=True,
+            )
+            human_vs = VisionState(
+                stream_connected=True,
+                frame_width=640,
+                frame_height=480,
+                faces=[owner_face],
+                target_face=owner_face,
+                active_target_kind="face",
+            )
+            greet_plan = dog.tick(human_vs, current_pose=sim.pose, now=t)
+            self.assertIsNotNone(greet_plan)
+            self.assertEqual(dog.mood, DogMood.HAPPY_GREET)
+            v_gr = orch.safety.review(greet_plan, current_pose=sim.pose, estop_active=False)
+            self.assertNotEqual(v_gr.status, "VETOED")
+            res_gr = orch.executor.execute(v_gr)
+            self.assertTrue(res_gr.success)
+            self.assertEqual(orch.executor.last_rgb, "green")
+
+            # 4. Quiet room for >35s -> settles into calm resting watch, then perks up on movement
+            t += 40.0
+            rest_plan = dog.tick(empty_vs, current_pose=sim.pose, now=t)
+            self.assertIsNotNone(rest_plan)
+            self.assertEqual(dog.mood, DogMood.RELAXED_REST)
+            orch.executor.execute(orch.safety.review(rest_plan, current_pose=sim.pose, estop_active=False))
+
+            t += 3.0
+            motion_vs = VisionState(stream_connected=True, frame_width=640, frame_height=480, motion_score=6.5)
+            perk_plan = dog.tick(motion_vs, current_pose=sim.pose, now=t)
+            self.assertIsNotNone(perk_plan)
+            self.assertEqual(dog.mood, DogMood.SITTING_SCAN)
+        finally:
+            orch.shutdown()
 
 
 class TestStandalonePlugin(unittest.TestCase):

@@ -21,6 +21,8 @@ ESTOP_EXEMPT_ACTIONS = {
     ActionType.READ_POSE,
     ActionType.RGB,
     ActionType.TRACK_STOP,
+    ActionType.SEARCH_STOP,
+    ActionType.DOG_STOP,
     ActionType.ENROLL_FACE,
     ActionType.NOOP,
 }

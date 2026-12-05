@@ -18,6 +18,7 @@ from dofbotagent import __version__
 from dofbotagent.agents.orchestrator import DofbotMultiAgentOrchestrator
 from dofbotagent.application.command_router import DofbotCommandRouter
 from dofbotagent.config import DofbotConfig
+from dofbotagent.domain.visual_engine import VisualTargetObservation
 
 PROTOCOL_VERSION = "2024-11-05"
 
@@ -85,7 +86,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
             "properties": {
                 "name": {
                     "type": "string",
-                    "enum": ["home", "center", "look_front", "look_up", "look_down", "track_ready", "rest", "wave", "nod", "grip_open", "grip_close"],
+                    "enum": ["home", "center", "look_front", "look_up", "look_down", "track_ready", "dog_sit", "rest", "wave", "nod", "grip_open", "grip_close"],
                     "description": "Preset pose or gesture name",
                 },
             },
@@ -137,21 +138,59 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     },
     {
         "name": "dofbot_face_manage",
-        "description": "Manage local facial recognition enrollment and autonomous tracking/human-search behaviors.",
+        "description": "Manage local facial recognition enrollment and smooth dynamic tracking / find-human / find-object behaviors.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "action": {
                     "type": "string",
-                    "enum": ["list", "enroll", "forget", "track", "find_human", "stop"],
-                    "description": "Face/tracking operation to perform",
+                    "enum": ["list", "enroll", "forget", "track", "find_human", "find_object", "stop"],
+                    "description": "Face/object tracking operation to perform",
                 },
                 "name": {
                     "type": "string",
-                    "description": "Person name (required for enroll/forget; optional target filter for track)",
+                    "description": "Person or object name (required for enroll/forget/find_object; optional target filter for track/find_human)",
                 },
             },
             "required": ["action"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "dofbot_dog_mode",
+        "description": "Control Sitting Dog Mode: makes the DOFBOT sit upright like a curious dog looking around at humans and things, with head-tilts and happy greetings.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": ["start", "stop", "status"],
+                    "description": "Start, stop, or inspect Sitting Dog Mode",
+                },
+            },
+            "required": ["action"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "dofbot_calculate_visual_motion",
+        "description": "Dynamic Visual Calculation API: dynamically compute smooth 6-DOF joint targets, FOV angular error, distance-adaptive gain, hysteresis lock state, and move duration from image recognition bounding-box data.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "kind": {"type": "string", "enum": ["face", "human", "object", "motion"], "default": "face"},
+                "label": {"type": "string", "default": "target"},
+                "cx": {"type": "number", "description": "Detected target center X in pixels"},
+                "cy": {"type": "number", "description": "Detected target center Y in pixels"},
+                "w": {"type": "number", "default": 80, "description": "Bounding box width in pixels"},
+                "h": {"type": "number", "default": 80, "description": "Bounding box height in pixels"},
+                "confidence": {"type": "number", "default": 0.9, "minimum": 0, "maximum": 1},
+                "frame_width": {"type": "integer", "default": 640},
+                "frame_height": {"type": "integer", "default": 480},
+                "from_search": {"type": "boolean", "default": False},
+                "apply": {"type": "boolean", "default": False, "description": "If true, also execute the calculated safe move on the DOFBOT"},
+            },
+            "required": ["cx", "cy"],
             "additionalProperties": False,
         },
     },
@@ -297,10 +336,54 @@ class DofbotMCPServer:
                 cmd = f"/track {person}" if person else "/track"
                 return self.router.execute_text(cmd), False
             if act == "find_human":
-                return self.router.execute_text("/find"), False
+                cmd = f"/find {person}" if person else "/find"
+                return self.router.execute_text(cmd), False
+            if act == "find_object":
+                if not person:
+                    return "Parameter 'name' (object label e.g. 'cup') is required for action='find_object'.", True
+                return self.router.execute_text(f"/find {person}"), False
             if act == "stop":
                 return self.router.execute_text("/track stop"), False
             return f"Unknown face_manage action: {act}", True
+
+        if name == "dofbot_dog_mode":
+            act = str(args.get("action", "")).lower()
+            if act == "start":
+                return self.router.execute_text("/dog"), False
+            if act == "stop":
+                return self.router.execute_text("/dog stop"), False
+            if act == "status":
+                return json.dumps(self.orchestrator.dog_behavior.status_summary(), indent=2), False
+            return f"Unknown dog_mode action: {act}", True
+
+        if name == "dofbot_calculate_visual_motion":
+            obs = VisualTargetObservation(
+                kind=str(args.get("kind", "face")),  # type: ignore[arg-type]
+                label=str(args.get("label", "target")),
+                cx=float(args["cx"]),
+                cy=float(args["cy"]),
+                w=float(args.get("w", 80.0)),
+                h=float(args.get("h", 80.0)),
+                confidence=float(args.get("confidence", 0.9)),
+                frame_width=int(args.get("frame_width", 640)),
+                frame_height=int(args.get("frame_height", 480)),
+            )
+            apply_move = bool(args.get("apply", False))
+            calc = self.orchestrator.calculate_visual_motion(
+                obs,
+                from_search=bool(args.get("from_search", False)),
+                bypass_settle=not apply_move,
+                commit_state=apply_move,
+            )
+            payload = calc.model_dump()
+            if apply_move and calc.should_move:
+                j = calc.recommended_joints
+                out = self.router.execute_text(
+                    f"/move {j[0]} {j[1]} {j[2]} {j[3]} {j[4]} {j[5]} {calc.recommended_duration_ms}"
+                )
+                payload["execution_message"] = out
+                return json.dumps(payload, indent=2), out.startswith(("❌", "🛑"))
+            return json.dumps(payload, indent=2), False
 
         return f"Unknown tool: {name}", True
 

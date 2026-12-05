@@ -52,10 +52,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.with_yolo:
         from ultralytics import YOLO
 
-        yolo_target = dest / "yolo11n-pose.pt"
-        print(f"[DL] Loading/downloading {yolo_target} via Ultralytics...")
-        YOLO(str(yolo_target))
-        print(f"[OK] Ready: {yolo_target}")
+        for yolo_name in ("yolo11n-pose.pt", "yolo11n.pt"):
+            yolo_target = dest / yolo_name
+            print(f"[DL] Loading/downloading {yolo_target} via Ultralytics...")
+            YOLO(str(yolo_target))
+            print(f"[OK] Ready: {yolo_target}")
 
     return 0
 

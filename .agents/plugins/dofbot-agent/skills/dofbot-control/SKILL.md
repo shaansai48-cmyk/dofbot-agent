@@ -25,6 +25,8 @@ The DOFBOT runs Yahboom's `APP_DOFBOT/YahboomArm.py` server on the Jetson Nano:
    - Call `dofbot_see` for millisecond GPU **YOLO11-pose** (17 skeleton keypoints, head coordinates, waving detection) + **YuNet/SFace** facial recognition.
    - Call `dofbot_describe_scene` with a question to run the local **Ollama VLM** (`qwen3.5:4b`).
 3. **Actuate safely:**
-   - Use `dofbot_pose` (`home`, `look_front`, `look_up`, `look_down`, `track_ready`, `rest`, `wave`, `nod`, `grip_open`, `grip_close`), `dofbot_move_servo`, `dofbot_move_joints`, or `dofbot_rgb`.
-   - Use `dofbot_face_manage` (`find_human`, `track`, `enroll`, `list`, `forget`, `stop`) for autonomous sofa/standing human search and identity tracking.
+   - Use `dofbot_pose` (`home`, `look_front`, `look_up`, `look_down`, `track_ready`, `dog_sit`, `rest`, `wave`, `nod`, `grip_open`, `grip_close`), `dofbot_move_servo`, `dofbot_move_joints`, or `dofbot_rgb`.
+   - Use `dofbot_face_manage` (`find_human`, `find_object`, `track`, `enroll`, `list`, `forget`, `stop`) for smooth serpentine search and hysteresis-locked identity/object tracking.
+   - Use `dofbot_dog_mode` (`start`, `stop`, `status`) for sitting-dog companion mode (natural room glances, curious head-tilts at objects & humans, happy greetings).
+   - Use `dofbot_calculate_visual_motion` to dynamically calculate FOV-calibrated, distance-damped 6-DOF joints from image-recognition bounding boxes.
    - Call `dofbot_estop` immediately if any unsafe motion occurs; call `dofbot_torque_on` only after confirming the workspace is clear.

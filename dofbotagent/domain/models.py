@@ -27,6 +27,8 @@ class ActionType(StrEnum):
     TRACK_STOP = "TRACK_STOP"
     SEARCH_START = "SEARCH_START"
     SEARCH_STOP = "SEARCH_STOP"
+    DOG_START = "DOG_START"
+    DOG_STOP = "DOG_STOP"
     ENROLL_FACE = "ENROLL_FACE"
     NOOP = "NOOP"
 
@@ -67,6 +69,7 @@ NAMED_POSES: dict[str, tuple[int, int, int, int, int, int, int]] = {
     "look_up": (90, 110, 50, 65, 90, 30, 1000),
     "look_down": (90, 125, 0, 0, 90, 30, 1000),
     "track_ready": (90, 120, 35, 50, 90, 30, 1000),
+    "dog_sit": (90, 112, 42, 62, 90, 35, 1000),
     "rest": (90, 150, 0, 0, 90, 30, 1200),
 }
 
@@ -125,6 +128,20 @@ class HumanDetection(BaseModel):
     is_waving: bool = False
 
 
+class ObjectDetection(BaseModel):
+    """Recognized everyday object (YOLO11n COCO) or salient room movement."""
+    x: int
+    y: int
+    w: int
+    h: int
+    cx: float
+    cy: float
+    confidence: float
+    label: str
+    class_id: int = -1
+    source: Literal["yolo", "motion"] = "yolo"
+
+
 class VisionState(BaseModel):
     """Structured visual perception snapshot emitted by L1 Perception Agent."""
     stream_connected: bool = False
@@ -135,8 +152,12 @@ class VisionState(BaseModel):
     device: str = "cuda:0"
     faces: list[FaceDetection] = Field(default_factory=list)
     humans: list[HumanDetection] = Field(default_factory=list)
+    objects: list[ObjectDetection] = Field(default_factory=list)
     target_face: FaceDetection | None = None
     target_human: HumanDetection | None = None
+    target_object: ObjectDetection | None = None
+    active_target_kind: Literal["none", "face", "human", "object", "motion"] = "none"
+    motion_score: float = 0.0
     error_x_px: float = 0.0
     error_y_px: float = 0.0
     enrolled_identities: list[str] = Field(default_factory=list)

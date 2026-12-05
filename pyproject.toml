@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "dofbot-agent"
-version = "1.0.0"
+version = "1.1.0"
 description = "Multi-Agent Yahboom DOFBOT 6-DOF Robot Arm Controller, GPU YOLO11-Pose & Local Facial Recognition Tracker, Local VLM Scene Agent, and Universal MCP Server for AI Harnesses"
 readme = "README.md"
 license = "MIT"

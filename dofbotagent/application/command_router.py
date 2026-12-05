@@ -10,16 +10,17 @@ from dofbotagent.domain.models import NAMED_POSES
 
 KNOWN_SLASH_COMMANDS = [
     "/help", "/status", "/pose", "/home", "/look", "/look_up", "/rest", "/look_front",
-    "/look_down", "/track_ready", "/center", "/servo", "/move", "/wave",
+    "/look_down", "/track_ready", "/dog_sit", "/center", "/servo", "/move", "/wave",
     "/nod", "/grip", "/rgb", "/action", "/scenario", "/calibrate", "/estop",
-    "/torque", "/see", "/describe", "/vlm", "/enroll", "/faces", "/forget", "/track", "/find", "/search", "/quit",
+    "/torque", "/see", "/describe", "/vlm", "/enroll", "/faces", "/forget",
+    "/track", "/find", "/search", "/dog", "/quit",
 ]
 
 
 HELP_TEXT = """🤖 DofbotAgent Multi-Agent Commands:
   /status                 - Robot connection, pose, GPU vision backend, camera FPS & enrolled faces
   /pose                   - Read current 6-DOF servo angles from DOFBOT
-  /home | /look | /look_up | /rest - Move to preset poses (also: look_front, look_down, track_ready)
+  /home | /look | /look_up | /dog_sit | /rest - Move to preset poses (also: look_front, look_down, track_ready)
   /servo <1-6> <angle>    - Move a single servo (e.g. /servo 1 120)
   /move <a1..a6> [ms]     - Move all 6 servos safely (e.g. /move 90 120 35 50 90 30 800)
   /wave | /nod            - Run expressive wave or nod gesture
@@ -29,12 +30,13 @@ HELP_TEXT = """🤖 DofbotAgent Multi-Agent Commands:
   /scenario <name> [on|off] - Run onboard scenario (face_follow, color_track_red/green/blue/yellow, gesture_action, gesture_stack, snake, garbage, standard)
   /calibrate [1-6]        - Calibrate servo midpoint offset (omit ID for all)
   /estop | /torque on     - Emergency stop (disable torque) / re-enable torque
-  /see                    - Grab a frame & run GPU YOLO11-pose + YuNet/SFace detection
+  /see                    - Grab a frame & run GPU YOLO11-pose + YuNet/SFace + object detection
   /describe | /vlm <q>    - Ask local RTX 3080 Ti VLM (qwen3.5:4b) what the camera sees
   /enroll <name>          - Enroll the face in view into the local SFace database
   /faces | /forget <name> - List or delete locally enrolled face identities
-  /find                   - Autonomous room sweep (tilted up for sofa/standing) to find & track a human
-  /track [name|stop]      - Start/stop local facial recognition + PID arm tracking
+  /find [object|name]     - Smooth room search that immediately follows recognized faces, humans, or objects
+  /track [name|stop]      - Start/stop damped, hysteresis-locked facial recognition tracking
+  /dog [on|stop]          - Sitting Dog Mode: looks around at humans & things with curious head-tilts
   <natural language>      - Ask in plain English (planned via Gemini -> local 16GB Ollama)"""
 
 
@@ -98,8 +100,15 @@ class DofbotCommandRouter:
                         for h in vstate.humans
                     )
                 )
+            if vstate.objects:
+                parts.append(
+                    "objects=" + ", ".join(
+                        f"{o.label}(conf={o.confidence:.2f}@{int(o.cx)},{int(o.cy)})"
+                        for o in vstate.objects[:5]
+                    )
+                )
             if not parts:
-                return f"📷 Connected ({vstate.frame_width}x{vstate.frame_height}, {vstate.backend} on {vstate.device}): no faces or humans detected."
+                return f"📷 Connected ({vstate.frame_width}x{vstate.frame_height}, {vstate.backend} on {vstate.device}): no faces, humans, or objects detected."
             return f"📷 [{vstate.backend} on {vstate.device}] " + " | ".join(parts)
 
         # Never send mistyped /slash commands to the LLM planner

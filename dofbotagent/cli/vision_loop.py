@@ -46,9 +46,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--video-port", type=int, default=None, help="DOFBOT MJPEG port (default: 6500)")
     p.add_argument("--tcp-port", type=int, default=None, help="DOFBOT TCP control port (default: 6000)")
     p.add_argument("--source", default=None, help="Override video source (URL, webcam index e.g. '0', or file)")
-    p.add_argument("--track", action="store_true", help="Start face/human tracking immediately")
-    p.add_argument("--find", "--search", dest="find", action="store_true", help="Start autonomous room sweep to find a human")
-    p.add_argument("--no-search", action="store_true", help="Disable auto human-search sweep when --track has no face in view")
+    p.add_argument("--track", action="store_true", help="Start smooth damped face/human tracking immediately")
+    p.add_argument("--find", "--search", dest="find", action="store_true", help="Start smooth room sweep that follows recognized faces, humans, or objects")
+    p.add_argument("--find-object", default=None, help="Search for and smoothly follow a specific object label (e.g. 'cup', 'bottle', 'cell phone')")
+    p.add_argument("--dog", action="store_true", help="Start sitting Dog Mode (looks around at humans & things with curious head-tilts)")
+    p.add_argument("--no-search", action="store_true", help="Disable auto search sweep when --track has no face in view")
     p.add_argument("--target", default=None, help="Track only a specific enrolled person name (e.g. 'owner')")
     p.add_argument("--greet", action="store_true", help="Trigger green RGB + nod when a known face is recognized")
     p.add_argument("--dry-run", action="store_true", help="Simulate DOFBOT arm commands without network hardware")
@@ -76,15 +78,18 @@ def main(argv: list[str] | None = None) -> int:
     camera = RobotCameraStream(source=source, connect_timeout_s=cfg.connect_timeout_s)
     orch = DofbotMultiAgentOrchestrator(config=cfg, camera=camera)
     orch.tracking_target_name = args.target.lower() if args.target else None
+    orch.find_object_label = args.find_object.lower() if args.find_object else None
     orch.greet_on_recognize = args.greet
 
-    tracking_enabled = args.track or args.find
-    orch.search_active = (args.find or (args.track and not args.no_search))
+    tracking_enabled = args.track or args.find or bool(args.find_object)
+    orch.search_active = (args.find or bool(args.find_object) or (args.track and not args.no_search)) and not args.dog
+    if args.dog:
+        tracking_enabled = False
 
     print(f"📷 Connecting to camera stream: {source}")
-    print(f"🧠 Local Vision: {orch.recognizer.backend_name} + HOG Human Detector | Enrolled: {orch.recognizer.enrolled_names()}")
+    print(f"🧠 Local Vision: {orch.recognizer.backend_name} | Enrolled: {orch.recognizer.enrolled_names()}")
     print(f"🤖 Robot control: {'SIMULATOR (dry-run)' if cfg.dry_run else f'{cfg.host}:{cfg.tcp_port}'}")
-    print("🎮 Controls: Click on-screen [< > ^ v] arrows or press Arrow keys / WASD | [f] Find Human | [t] Track | [e] Enroll | [v] Wave | [h] Home | [Space] E-Stop | [q] Quit")
+    print("🎮 Controls: Click [< > ^ v] or Arrow keys / WASD | [f] Find | [t] Track | [g] Dog Mode | [e] Enroll | [v] Wave | [h] Home | [Space] E-Stop | [q] Quit")
 
     camera.start()
 
@@ -94,14 +99,17 @@ def main(argv: list[str] | None = None) -> int:
     except Exception as e:
         print(f"[WARN] Hardware init failed: {e}")
 
-    # Start in elevated pose (good for sofa / chair height) when tracking or searching
-    if args.find:
+    # Start in requested posture
+    if args.dog:
+        print(orch.start_dog_mode(start_background_worker=False))
+    elif args.find or args.find_object:
         orch.execute_text("/look_up")
-        orch.planner.pid.reset(orch.executor.current_pose)
+        orch.planner.sync_tracking_pose(orch.executor.current_pose)
         orch.planner.pid.reset_search()
+        orch._was_searching_last_tick = True
     elif tracking_enabled:
         orch.execute_text("/track_ready")
-        orch.planner.pid.reset(orch.executor.current_pose)
+        orch.planner.sync_tracking_pose(orch.executor.current_pose)
 
     click_events: queue.Queue[tuple[int, int]] = queue.Queue()
 
@@ -130,20 +138,33 @@ def main(argv: list[str] | None = None) -> int:
         elif action_name == "down":
             print(orch.nudge_pan_tilt(delta_tilt=-tilt_step).message)
         elif action_name == "find":
+            orch.dog_active = False
+            orch.dog_behavior.stop()
             orch.search_active = not orch.search_active
             if orch.search_active:
                 tracking_enabled = True
+                orch._last_seen_target_ts = 0.0
                 orch._last_seen_human_ts = 0.0
                 orch._last_search_step_ts = 0.0
+                orch._was_searching_last_tick = True
                 orch.planner.pid.reset_search()
-            print(f"[UI] Find Human Search -> {'ON' if orch.search_active else 'OFF'}")
+            print(f"[UI] Find & Follow -> {'ON' if orch.search_active else 'OFF'}")
         elif action_name == "track":
+            orch.dog_active = False
+            orch.dog_behavior.stop()
             tracking_enabled = not tracking_enabled
             if not tracking_enabled:
                 orch.search_active = False
             else:
-                orch.planner.pid.reset(orch.executor.current_pose)
-            print(f"[UI] Tracking -> {'ON' if tracking_enabled else 'OFF'}")
+                orch.planner.sync_tracking_pose(orch.executor.current_pose)
+            print(f"[UI] Smooth Tracking -> {'ON' if tracking_enabled else 'OFF'}")
+        elif action_name == "dog":
+            if orch.dog_active:
+                print(orch.stop_dog_mode())
+            else:
+                tracking_enabled = False
+                orch.search_active = False
+                print(orch.start_dog_mode(start_background_worker=False))
         elif action_name == "enroll" and current_frame is not None:
             try:
                 name = input("Enter name to enroll from current frame: ").strip()
@@ -157,14 +178,18 @@ def main(argv: list[str] | None = None) -> int:
         elif action_name == "home":
             tracking_enabled = False
             orch.search_active = False
+            orch.dog_active = False
+            orch.dog_behavior.stop()
             print(orch.execute_text("/home").message)
-            orch.planner.pid.reset(orch.executor.current_pose)
+            orch.planner.sync_tracking_pose(orch.executor.current_pose)
         elif action_name == "estop":
             if orch.executor.estop_active:
                 print(orch.execute_text("/torque on").message)
             else:
                 tracking_enabled = False
                 orch.search_active = False
+                orch.dog_active = False
+                orch.dog_behavior.stop()
                 print(orch.execute_text("/estop").message)
         elif action_name == "torque_on":
             print(orch.execute_text("/torque on").message)
@@ -192,50 +217,71 @@ def main(argv: list[str] | None = None) -> int:
                 if btn is not None:
                     _do_action(btn, current_frame=frame)
                 elif 36 < cy < 415:
-                    # Click-to-look: steer camera toward clicked point in the video
+                    # Optical FOV click-to-look: accurately steer camera toward clicked spot
                     err_x = 320.0 - cx
                     err_y = 240.0 - cy
-                    d_pan = max(-25.0, min(25.0, err_x * 0.08))
-                    d_tilt = max(-35.0, min(35.0, err_y * 0.14))
-                    print(orch.nudge_pan_tilt(delta_pan=d_pan, delta_tilt=d_tilt, duration_ms=400).message)
+                    d_pan = max(-24.0, min(24.0, (err_x / 640.0) * cfg.camera_hfov_deg * 0.85))
+                    d_tilt = max(-30.0, min(30.0, (err_y / 480.0) * cfg.camera_vfov_deg * 0.95))
+                    print(orch.nudge_pan_tilt(delta_pan=d_pan, delta_tilt=d_tilt, duration_ms=420).message)
 
             now = time.monotonic()
-            should_actuate = (tracking_enabled or orch.search_active) and (
+            should_actuate = (tracking_enabled or orch.search_active or orch.dog_active) and (
                 now - last_track_ts >= cfg.track_interval_s
             )
 
             if should_actuate:
                 vstate, res = orch.tracking_tick(frame=frame, target_name=orch.tracking_target_name)
                 last_track_ts = now
-                if res is not None and (args.headless or not res.success or "Search sweep" in res.message or "Recognized" in res.message):
+                if res is not None and (
+                    args.headless
+                    or not res.success
+                    or "Search sweep" in res.message
+                    or "Recognized" in res.message
+                    or "Dog Mode" in res.message
+                ):
                     print(f"[AUTO] {res.message}")
             else:
                 vstate = orch.perception.analyze_frame(
                     frame,
                     target_name=orch.tracking_target_name,
+                    target_object_label=orch.find_object_label,
                     detect_humans=True,
+                    detect_objects=(orch.search_active or orch.dog_active or bool(orch.find_object_label)),
+                    camera_moving=orch.visual_engine.is_settling(),
                 )
 
             if args.headless:
                 if now - last_log_ts >= 1.5:
                     names = [f"{f.identity}({f.similarity:.2f})" for f in vstate.faces]
+                    objs = [o.label for o in vstate.objects[:3]]
+                    mode_str = (
+                        f"dog={orch.dog_behavior.mood.value}"
+                        if orch.dog_active
+                        else f"search={'ON' if orch.search_active else 'OFF'}"
+                    )
                     print(
                         f"[VISION] FPS={camera.fps:.1f} faces={names} humans={len(vstate.humans)} "
-                        f"search={'ON' if orch.search_active else 'OFF'} pose={orch.executor.current_pose}"
+                        f"objects={objs} {mode_str} pose={orch.executor.current_pose}"
                     )
                     last_log_ts = now
                 time.sleep(0.03)
                 continue
 
+            is_locked = bool(orch.planner.last_visual_calc and orch.planner.last_visual_calc.is_locked)
             overlay = LocalFaceRecognizer.draw_overlay(
                 frame,
                 vstate.faces,
                 vstate.target_face,
                 humans=vstate.humans,
+                objects=vstate.objects,
+                target_object=vstate.target_object,
                 fps=camera.fps,
                 tracking_active=tracking_enabled,
                 search_active=orch.search_active,
-                target_name=orch.tracking_target_name,
+                dog_active=orch.dog_active,
+                dog_mood=orch.dog_behavior.mood.value if orch.dog_active else "",
+                is_locked=is_locked and (tracking_enabled or orch.dog_active),
+                target_name=orch.find_object_label or orch.tracking_target_name,
                 pose=orch.executor.current_pose,
                 estop_active=orch.executor.estop_active,
                 gpu_label="CUDA" if "cuda" in orch.recognizer.backend_name else "CPU",
@@ -266,6 +312,8 @@ def main(argv: list[str] | None = None) -> int:
                 _do_action("find")
             elif low_key == ord("t"):
                 _do_action("track")
+            elif low_key == ord("g"):
+                _do_action("dog")
             elif low_key == ord("e"):
                 _do_action("enroll", current_frame=frame)
             elif low_key == ord("v"):
