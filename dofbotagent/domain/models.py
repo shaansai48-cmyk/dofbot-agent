@@ -2,12 +2,13 @@
 Strict Pydantic v2 domain schemas shared across all four DofbotAgent sub-agents:
 L1 Perception -> L2 Motion Planner -> L3 Safety Critic -> L4 Hardware Executor.
 """
-from enum import Enum
-from typing import Literal, Optional
+from enum import StrEnum
+from typing import Literal
+
 from pydantic import BaseModel, Field
 
 
-class ActionType(str, Enum):
+class ActionType(StrEnum):
     MOVE_ALL = "MOVE_ALL"
     MOVE_SERVO = "MOVE_SERVO"
     HOME = "HOME"
@@ -73,17 +74,17 @@ NAMED_POSES: dict[str, tuple[int, int, int, int, int, int, int]] = {
 class MotionStep(BaseModel):
     """Single atomic robot operation inside a MotionPlan."""
     action: ActionType
-    servo_id: Optional[int] = Field(default=None, ge=1, le=6)
-    angle: Optional[int] = Field(default=None, ge=0, le=270)
-    angles: Optional[list[int]] = Field(default=None, min_length=6, max_length=6)
+    servo_id: int | None = Field(default=None, ge=1, le=6)
+    angle: int | None = Field(default=None, ge=0, le=270)
+    angles: list[int] | None = Field(default=None, min_length=6, max_length=6)
     duration_ms: int = Field(default=600, ge=50, le=5000)
-    pose_name: Optional[str] = None
-    rgb_color: Optional[Literal["off", "red", "green", "blue", "yellow"]] = None
-    scenario: Optional[str] = None
-    enabled: Optional[bool] = None
-    action_group_id: Optional[int] = Field(default=None, ge=0, le=20)
-    target_name: Optional[str] = None
-    grip_state: Optional[Literal["open", "close"]] = None
+    pose_name: str | None = None
+    rgb_color: Literal["off", "red", "green", "blue", "yellow"] | None = None
+    scenario: str | None = None
+    enabled: bool | None = None
+    action_group_id: int | None = Field(default=None, ge=0, le=20)
+    target_name: str | None = None
+    grip_state: Literal["open", "close"] | None = None
     wait_after_ms: int = Field(default=0, ge=0, le=5000)
     note: str = ""
 
@@ -134,8 +135,8 @@ class VisionState(BaseModel):
     device: str = "cuda:0"
     faces: list[FaceDetection] = Field(default_factory=list)
     humans: list[HumanDetection] = Field(default_factory=list)
-    target_face: Optional[FaceDetection] = None
-    target_human: Optional[HumanDetection] = None
+    target_face: FaceDetection | None = None
+    target_human: HumanDetection | None = None
     error_x_px: float = 0.0
     error_y_px: float = 0.0
     enrolled_identities: list[str] = Field(default_factory=list)
@@ -154,7 +155,7 @@ class ExecutionResult(BaseModel):
     """Result emitted by L4 Actuator & Telemetry Executor Agent."""
     success: bool
     frames_sent: list[str] = Field(default_factory=list)
-    current_pose: Optional[list[int]] = None
+    current_pose: list[int] | None = None
     estop_active: bool = False
     active_scenario: str = "Standard"
     message: str = ""

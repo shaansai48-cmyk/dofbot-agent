@@ -8,9 +8,9 @@ Usage:
     dofbot-download-models --with-yolo
 """
 import argparse
-from pathlib import Path
 import sys
 import urllib.request
+from pathlib import Path
 
 from dofbotagent.config import MODELS_DIR
 

@@ -4,12 +4,13 @@ Enforces hard physical envelopes, e-stop lockouts, safe minimum durations,
 and slew-rate caps before any command reaches hardware.
 """
 import copy
+
 from dofbotagent.config import DofbotConfig
 from dofbotagent.domain.models import (
+    NAMED_POSES,
     ActionType,
     MotionPlan,
     MotionStep,
-    NAMED_POSES,
     SafetyVerdict,
 )
 

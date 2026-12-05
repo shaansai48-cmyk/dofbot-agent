@@ -12,7 +12,7 @@ import argparse
 import json
 import os
 import sys
-from typing import Any, Optional
+from typing import Any
 
 from dofbotagent import __version__
 from dofbotagent.agents.orchestrator import DofbotMultiAgentOrchestrator
@@ -161,13 +161,13 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
 class DofbotMCPServer:
     """Standards-compliant JSON-RPC 2.0 MCP server wrapping DofbotMultiAgentOrchestrator."""
 
-    def __init__(self, config: Optional[DofbotConfig] = None):
+    def __init__(self, config: DofbotConfig | None = None):
         os.environ.setdefault("DOFBOT_QUIET_TRACE", "1")
         self.config = config or DofbotConfig.from_env()
         self.orchestrator = DofbotMultiAgentOrchestrator(config=self.config)
         self.router = DofbotCommandRouter(self.orchestrator)
 
-    def handle_request(self, req: dict[str, Any]) -> Optional[dict[str, Any]]:
+    def handle_request(self, req: dict[str, Any]) -> dict[str, Any] | None:
         """Process a single JSON-RPC 2.0 request and return a response dict (or None for notifications)."""
         req_id = req.get("id")
         method = req.get("method", "")

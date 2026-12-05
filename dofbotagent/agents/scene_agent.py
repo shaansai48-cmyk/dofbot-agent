@@ -5,12 +5,12 @@ to answer arbitrary visual questions about the DOFBOT camera's live view (e.g., 
 "what objects are on the table?", "describe the room").
 """
 import base64
-from typing import Optional
+
 import cv2
 import numpy as np
 
-from dofbotagent.core.tracing import PipelineTracer
 from dofbotagent.config import DofbotConfig
+from dofbotagent.core.tracing import PipelineTracer
 
 
 class SceneUnderstandingAgent:
@@ -24,7 +24,7 @@ class SceneUnderstandingAgent:
         frame: np.ndarray,
         question: str = "Briefly describe what the robot camera sees: any people (and where they are), objects, and lighting.",
         *,
-        tracer: Optional[PipelineTracer] = None,
+        tracer: PipelineTracer | None = None,
     ) -> str:
         """Encode BGR frame as JPEG and query the local Ollama VLM (`qwen3.5:4b`)."""
         if frame is None or frame.size == 0:

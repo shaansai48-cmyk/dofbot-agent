@@ -4,7 +4,7 @@ Works standalone in any Python agent harness AND natively implements
 `gemina.core.interfaces.SubAgentPlugin` when `gemina` is installed.
 """
 from dataclasses import dataclass, field
-from typing import Any, Optional
+from typing import Any
 
 from dofbotagent.agents.orchestrator import DofbotMultiAgentOrchestrator
 from dofbotagent.application.command_router import DofbotCommandRouter
@@ -12,7 +12,8 @@ from dofbotagent.config import DofbotConfig
 from dofbotagent.core.tracing import PipelineTracer
 
 try:
-    from gemina.core.interfaces import AgentCapability, SubAgentPlugin as _BasePlugin
+    from gemina.core.interfaces import AgentCapability
+    from gemina.core.interfaces import SubAgentPlugin as _BasePlugin
 except ImportError:
     @dataclass(frozen=True)
     class AgentCapability:  # type: ignore[no-redef]
@@ -27,7 +28,7 @@ except ImportError:
 class DofbotAgentPlugin(_BasePlugin):
     """Pluggable adapter exposing the 5-Agent DOFBOT Robotics Stack to any Python harness."""
 
-    def __init__(self, config: Optional[DofbotConfig] = None):
+    def __init__(self, config: DofbotConfig | None = None):
         self.orchestrator = DofbotMultiAgentOrchestrator(config=config)
         self.router = DofbotCommandRouter(self.orchestrator)
 
@@ -64,7 +65,7 @@ class DofbotAgentPlugin(_BasePlugin):
     def health_status(self) -> dict[str, Any]:
         return self.orchestrator.health_status()
 
-    def handle_message(self, text: str, tracer: Optional[PipelineTracer] = None) -> str:
+    def handle_message(self, text: str, tracer: PipelineTracer | None = None) -> str:
         own_tracer = False
         if tracer is None:
             tracer = PipelineTracer(
@@ -86,6 +87,6 @@ class DofbotAgentPlugin(_BasePlugin):
         return 1 if (res is not None and res.success) else 0
 
 
-def create_dofbot_agent(config: Optional[DofbotConfig] = None) -> DofbotAgentPlugin:
+def create_dofbot_agent(config: DofbotConfig | None = None) -> DofbotAgentPlugin:
     """Factory function to instantiate DofbotAgentPlugin."""
     return DofbotAgentPlugin(config=config)

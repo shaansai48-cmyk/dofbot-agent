@@ -8,11 +8,12 @@ Automated test suite for standalone `dofbot-agent`:
 - Local Vision Recognizer initialization (GPU CUDA when available, clean fallback in CI) & HUD overlay
 - Universal Plugin adapter & command router
 """
-from http.server import BaseHTTPRequestHandler, HTTPServer
 import os
 import tempfile
 import threading
 import unittest
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
 import cv2
 import numpy as np
 

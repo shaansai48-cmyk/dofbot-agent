@@ -7,17 +7,16 @@ Translates:
 3. Live `VisionState` face detections into smooth 6-DOF PID visual-servoing `MotionPlan` microsteps.
 """
 import re
-from typing import Optional
 
+from dofbotagent.config import DofbotConfig
 from dofbotagent.core.llm_router import CognitiveLLMRouter
 from dofbotagent.core.tracing import PipelineTracer
-from dofbotagent.config import DofbotConfig
 from dofbotagent.domain.kinematics import VisualServoPID
 from dofbotagent.domain.models import (
+    NAMED_POSES,
     ActionType,
     MotionPlan,
     MotionStep,
-    NAMED_POSES,
     VisionState,
 )
 
@@ -52,7 +51,7 @@ class PlannerAgent:
     def __init__(
         self,
         config: DofbotConfig,
-        llm_router: Optional[CognitiveLLMRouter] = None,
+        llm_router: CognitiveLLMRouter | None = None,
     ):
         self.config = config
         self.pid = VisualServoPID(config)
@@ -69,8 +68,8 @@ class PlannerAgent:
         text: str,
         *,
         current_pose: list[int],
-        vision_state: Optional[VisionState] = None,
-        tracer: Optional[PipelineTracer] = None,
+        vision_state: VisionState | None = None,
+        tracer: PipelineTracer | None = None,
     ) -> MotionPlan:
         """Translate user text into a structured `MotionPlan`."""
         fast = self._try_deterministic_plan(text)
@@ -132,7 +131,7 @@ class PlannerAgent:
         vision_state: VisionState,
         *,
         allow_human_cue: bool = True,
-        tracer: Optional[PipelineTracer] = None,
+        tracer: PipelineTracer | None = None,
     ) -> MotionPlan:
         """
         Convert L1 `VisionState` (face OR human body head-cue) into a smooth PID 6-DOF `MotionPlan`.
@@ -196,7 +195,7 @@ class PlannerAgent:
             )
         return plan
 
-    def plan_search_sweep_step(self, *, tracer: Optional[PipelineTracer] = None) -> MotionPlan:
+    def plan_search_sweep_step(self, *, tracer: PipelineTracer | None = None) -> MotionPlan:
         """Generate the next multi-elevation room-scan waypoint to locate a human (sofa/standing/mid)."""
         wp = self.pid.next_search_waypoint()
         plan = MotionPlan(
@@ -222,7 +221,7 @@ class PlannerAgent:
             )
         return plan
 
-    def _try_deterministic_plan(self, text: str) -> Optional[MotionPlan]:
+    def _try_deterministic_plan(self, text: str) -> MotionPlan | None:
         raw = text.strip()
         low = raw.lower()
 

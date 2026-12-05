@@ -5,7 +5,8 @@ Both `google-genai` and `ollama` are optional dependencies so deterministic & MC
 operation works cleanly even in minimal installs.
 """
 import threading
-from typing import Optional, Type, TypeVar
+from typing import TypeVar
+
 from pydantic import BaseModel
 
 T = TypeVar("T", bound=BaseModel)
@@ -41,11 +42,11 @@ class CognitiveLLMRouter:
         self,
         prompt: str,
         system_instruction: str,
-        schema: Type[T],
+        schema: type[T],
         temperature: float = 0.1,
     ) -> tuple[T, str, str]:
         """Generate & validate a strict Pydantic model `schema`, failing over to Ollama."""
-        cloud_err: Optional[Exception] = None
+        cloud_err: Exception | None = None
         if self.api_key:
             try:
                 from google.genai import types  # optional dependency

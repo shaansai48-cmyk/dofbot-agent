@@ -5,11 +5,11 @@ runs local YuNet detection + SFace 128-D recognition, selects the target face
 (matching a specific enrolled name if requested, otherwise largest face),
 and emits a structured `VisionState` for the L2 Motion Planner.
 """
-from typing import Optional
+
 import numpy as np
 
-from dofbotagent.core.tracing import PipelineTracer
 from dofbotagent.config import DofbotConfig
+from dofbotagent.core.tracing import PipelineTracer
 from dofbotagent.domain.models import FaceDetection, VisionState
 from dofbotagent.infrastructure.camera_stream import RobotCameraStream
 from dofbotagent.infrastructure.face_recognizer import LocalFaceRecognizer
@@ -36,9 +36,9 @@ class PerceptionAgent:
         self,
         frame: np.ndarray,
         *,
-        target_name: Optional[str] = None,
+        target_name: str | None = None,
         detect_humans: bool = True,
-        tracer: Optional[PipelineTracer] = None,
+        tracer: PipelineTracer | None = None,
     ) -> VisionState:
         """Run local face detection + identity recognition (plus HOG human cue when no face seen)."""
         h, w = frame.shape[:2]
@@ -98,9 +98,9 @@ class PerceptionAgent:
     def perceive_live(
         self,
         *,
-        target_name: Optional[str] = None,
-        tracer: Optional[PipelineTracer] = None,
-    ) -> tuple[VisionState, Optional[np.ndarray]]:
+        target_name: str | None = None,
+        tracer: PipelineTracer | None = None,
+    ) -> tuple[VisionState, np.ndarray | None]:
         """Pull latest frame from robot MJPEG stream and produce `VisionState`."""
         frame = self.camera.get_latest_frame()
         if frame is None:
@@ -126,7 +126,7 @@ class PerceptionAgent:
 
         return self.analyze_frame(frame, target_name=target_name, tracer=tracer), frame
 
-    def enroll_live(self, name: str, frame: Optional[np.ndarray] = None) -> tuple[bool, str]:
+    def enroll_live(self, name: str, frame: np.ndarray | None = None) -> tuple[bool, str]:
         """Enroll a person's face from a provided frame or the live DOFBOT camera stream."""
         if frame is None:
             frame = self.camera.get_latest_frame() or self.camera.grab_single_frame(timeout_s=3.5)
@@ -142,8 +142,8 @@ class PerceptionAgent:
     @staticmethod
     def _select_target(
         faces: list[FaceDetection],
-        target_name: Optional[str] = None,
-    ) -> Optional[FaceDetection]:
+        target_name: str | None = None,
+    ) -> FaceDetection | None:
         if not faces:
             return None
         if target_name:

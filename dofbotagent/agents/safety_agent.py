@@ -3,10 +3,9 @@ Agent 3 (L3): Safety Critic & Policy Guardian Agent.
 Audits every MotionPlan produced by the L2 Planner Agent against deterministic
 hardware limits, velocity caps, and E-STOP lockouts before the L4 Executor runs.
 """
-from typing import Optional
 
-from dofbotagent.core.tracing import PipelineTracer
 from dofbotagent.config import DofbotConfig
+from dofbotagent.core.tracing import PipelineTracer
 from dofbotagent.domain.guardrails import SafetyGuardrailEngine
 from dofbotagent.domain.models import MotionPlan, SafetyVerdict
 
@@ -24,7 +23,7 @@ class SafetyAgent:
         *,
         current_pose: list[int],
         estop_active: bool,
-        tracer: Optional[PipelineTracer] = None,
+        tracer: PipelineTracer | None = None,
     ) -> SafetyVerdict:
         verdict = self.engine.audit(
             plan,

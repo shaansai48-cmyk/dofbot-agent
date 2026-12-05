@@ -6,6 +6,7 @@ Geometry verified against Yahboom's `dofbot_face_follow/scripts/face_follow.py`:
 - Shoulder lift:  Servo 2 (`95..135`, lower = raises arm higher to look upward)
 """
 from dataclasses import dataclass
+
 from dofbotagent.config import DofbotConfig
 
 

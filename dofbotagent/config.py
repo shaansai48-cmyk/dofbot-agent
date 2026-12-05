@@ -2,9 +2,10 @@
 Configuration for standalone `dofbot-agent` (network endpoints, hardware limits,
 visual servoing PID, GPU model paths, and optional LLM/VLM settings).
 """
-from dataclasses import dataclass, field
 import os
+from dataclasses import dataclass, field
 from pathlib import Path
+
 from dotenv import load_dotenv
 
 REPO_ROOT = Path(__file__).resolve().parent.parent

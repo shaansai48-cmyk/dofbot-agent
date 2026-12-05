@@ -12,9 +12,9 @@ Runs locally on your RTX 3080 Ti (16 GB VRAM) with seamless CPU fallback:
 import ctypes
 import glob
 import json
-from pathlib import Path
 import sys
-from typing import Optional
+from pathlib import Path
+
 import cv2
 import numpy as np
 
@@ -224,7 +224,7 @@ class LocalFaceRecognizer:
             return np.empty((0, 15), dtype=np.float32)
         return faces
 
-    def _extract_feature(self, frame: np.ndarray, raw_face_row: np.ndarray) -> Optional[np.ndarray]:
+    def _extract_feature(self, frame: np.ndarray, raw_face_row: np.ndarray) -> np.ndarray | None:
         if self._recognizer is None:
             return None
         aligned = self._recognizer.alignCrop(frame, raw_face_row)
@@ -503,7 +503,7 @@ class LocalFaceRecognizer:
         return True, f"Enrolled '{clean_name}' ({count} sample(s) saved in {self.db_path.name})."
 
     @staticmethod
-    def hit_test_button(px: int, py: int) -> Optional[str]:
+    def hit_test_button(px: int, py: int) -> str | None:
         """Return HUD button name if `(px, py)` falls inside a clickable on-screen button."""
         for name, (x1, y1, x2, y2, _) in HUD_BUTTONS.items():
             if x1 <= px <= x2 and y1 <= py <= y2:
@@ -514,14 +514,14 @@ class LocalFaceRecognizer:
     def draw_overlay(
         frame: np.ndarray,
         faces: list[FaceDetection],
-        target_face: Optional[FaceDetection],
+        target_face: FaceDetection | None,
         *,
-        humans: Optional[list[HumanDetection]] = None,
+        humans: list[HumanDetection] | None = None,
         fps: float = 0.0,
         tracking_active: bool = False,
         search_active: bool = False,
-        target_name: Optional[str] = None,
-        pose: Optional[list[int]] = None,
+        target_name: str | None = None,
+        pose: list[int] | None = None,
         estop_active: bool = False,
         gpu_label: str = "",
     ) -> np.ndarray:

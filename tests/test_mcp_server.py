@@ -12,7 +12,7 @@ os.environ["DOFBOT_DISABLE_TRACE_FILE"] = "1"
 os.environ["DOFBOT_QUIET_TRACE"] = "1"
 
 from dofbotagent.config import DofbotConfig
-from dofbotagent.mcp.server import DofbotMCPServer, TOOL_DEFINITIONS
+from dofbotagent.mcp.server import TOOL_DEFINITIONS, DofbotMCPServer
 
 
 class TestMCPServerProtocol(unittest.TestCase):

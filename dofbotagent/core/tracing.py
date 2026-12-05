@@ -4,14 +4,14 @@ Thread-safe JSONL audit logger that works completely standalone (and remains API
 with Gemina's `PipelineTracer`).
 """
 import copy
-from datetime import datetime, timezone
 import json
 import os
-from pathlib import Path
 import threading
 import time
-from typing import Any, Optional
 import uuid
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
 
 
 class PipelineTracer:
@@ -33,10 +33,10 @@ class PipelineTracer:
         flow: str,
         source: str,
         prefix: str = "dofbot",
-        trace_file_path: Optional[str] = None,
-        quiet: Optional[bool] = None,
+        trace_file_path: str | None = None,
+        quiet: bool | None = None,
     ):
-        now = datetime.now(timezone.utc).astimezone()
+        now = datetime.now(UTC).astimezone()
         self.trace_id = f"{prefix}-{now.strftime('%H%M%S')}-{uuid.uuid4().hex[:6]}"
         self.flow = flow
         self.source = source
@@ -53,7 +53,7 @@ class PipelineTracer:
         self.arrival_ts = now.isoformat(timespec="milliseconds")
         self.start_perf = time.perf_counter()
         self.last_stage_perf = self.start_perf
-        self.leaving_ts: Optional[str] = None
+        self.leaving_ts: str | None = None
         self.final_status: str = "IN_PROGRESS"
         self.stages: list[dict[str, Any]] = []
         self._lock = threading.Lock()
@@ -66,7 +66,7 @@ class PipelineTracer:
         input_data: Any = None,
         transformation: str = "",
         output_data: Any = None,
-        duration_ms: Optional[float] = None,
+        duration_ms: float | None = None,
     ) -> None:
         with self._lock:
             now_perf = time.perf_counter()
@@ -76,7 +76,7 @@ class PipelineTracer:
             entry = {
                 "seq": seq,
                 "stage": stage,
-                "ts": datetime.now(timezone.utc).astimezone().isoformat(timespec="milliseconds"),
+                "ts": datetime.now(UTC).astimezone().isoformat(timespec="milliseconds"),
                 "duration_ms": dur,
                 "status": status,
                 "input": input_data,
@@ -113,7 +113,7 @@ class PipelineTracer:
                     "stages": copy.deepcopy(self.stages),
                 }
 
-            self.leaving_ts = datetime.now(timezone.utc).astimezone().isoformat(timespec="milliseconds")
+            self.leaving_ts = datetime.now(UTC).astimezone().isoformat(timespec="milliseconds")
             self.final_status = final_status
             self._completed = True
             total_ms = round((time.perf_counter() - self.start_perf) * 1000.0, 2)

@@ -4,14 +4,13 @@ Translates safety-approved `MotionPlan` steps into Yahboom TCP port 6000 protoco
 executes them via `DofbotTransport` (live hardware or simulator), and tracks robot state.
 """
 import time
-from typing import Optional
 
 from dofbotagent.core.tracing import PipelineTracer
 from dofbotagent.domain.models import (
+    NAMED_POSES,
     ActionType,
     ExecutionResult,
     MotionPlan,
-    NAMED_POSES,
     SafetyVerdict,
 )
 from dofbotagent.domain.protocol import (
@@ -41,7 +40,7 @@ class ExecutorAgent:
         self,
         verdict: SafetyVerdict,
         *,
-        tracer: Optional[PipelineTracer] = None,
+        tracer: PipelineTracer | None = None,
     ) -> ExecutionResult:
         if verdict.status == "VETOED":
             return ExecutionResult(

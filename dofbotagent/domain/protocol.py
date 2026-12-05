@@ -6,7 +6,6 @@ Frame format:
     $<CMD:2hex><LEN:2dec><PAYLOAD><CHECKSUM:2hex>#
 """
 import re
-from typing import Optional
 
 RGB_COLOR_CODES: dict[str, int] = {
     "off": 0,
@@ -60,7 +59,7 @@ def encode_read_all() -> str:
     return f"$030406{chk}#"
 
 
-def decode_read_all(raw: str) -> Optional[list[int]]:
+def decode_read_all(raw: str) -> list[int] | None:
     """
     Parse `$032006AAA BBB CCC DDD EEE FFF CC#` (without spaces) returned by YahboomArm.py.
     """
@@ -107,7 +106,7 @@ def encode_torque(enabled: bool) -> str:
     return f"$0903{state}{chk}#"
 
 
-def encode_calibrate_mid(servo_id: Optional[int] = None) -> str:
+def encode_calibrate_mid(servo_id: int | None = None) -> str:
     """Set midpoint calibration offset (`servo_id=None` -> all `'ff'`) (`cmd 0A`)."""
     if servo_id is None:
         return "$0A04ff0d#"

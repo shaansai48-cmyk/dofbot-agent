@@ -3,9 +3,9 @@ Command Router for DofbotAgent: handles slash commands, status/vision diagnostic
 face enrollment management, and natural-language routing into the Multi-Agent Orchestrator.
 """
 import difflib
-from typing import Optional
-from dofbotagent.core.tracing import PipelineTracer
+
 from dofbotagent.agents.orchestrator import DofbotMultiAgentOrchestrator
+from dofbotagent.core.tracing import PipelineTracer
 from dofbotagent.domain.models import NAMED_POSES
 
 KNOWN_SLASH_COMMANDS = [
@@ -44,7 +44,7 @@ class DofbotCommandRouter:
     def __init__(self, orchestrator: DofbotMultiAgentOrchestrator):
         self.orchestrator = orchestrator
 
-    def execute_text(self, text: str, tracer: Optional[PipelineTracer] = None) -> str:
+    def execute_text(self, text: str, tracer: PipelineTracer | None = None) -> str:
         raw = text.strip()
         low = raw.lower()
 

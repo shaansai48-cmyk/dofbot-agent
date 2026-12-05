@@ -6,7 +6,7 @@ Also supports local webcam indices (e.g. `0`) or video file paths for testing.
 """
 import threading
 import time
-from typing import Optional, Union
+
 import cv2
 import numpy as np
 import requests
@@ -21,7 +21,7 @@ class RobotCameraStream:
 
     def __init__(
         self,
-        source: Union[str, int],
+        source: str | int,
         connect_timeout_s: float = 4.0,
         read_timeout_s: float = 5.0,
     ):
@@ -30,14 +30,14 @@ class RobotCameraStream:
         self.read_timeout_s = read_timeout_s
 
         self._lock = threading.Lock()
-        self._latest_frame: Optional[np.ndarray] = None
+        self._latest_frame: np.ndarray | None = None
         self._latest_ts: float = 0.0
         self._frame_count: int = 0
         self._fps: float = 0.0
         self._connected: bool = False
         self._last_error: str = ""
         self._stop_event = threading.Event()
-        self._thread: Optional[threading.Thread] = None
+        self._thread: threading.Thread | None = None
 
     def start(self) -> None:
         if self._thread is not None and self._thread.is_alive():
@@ -65,7 +65,7 @@ class RobotCameraStream:
     def last_error(self) -> str:
         return self._last_error
 
-    def get_latest_frame(self, max_age_s: float = 3.0) -> Optional[np.ndarray]:
+    def get_latest_frame(self, max_age_s: float = 3.0) -> np.ndarray | None:
         with self._lock:
             if self._latest_frame is None:
                 return None
@@ -73,7 +73,7 @@ class RobotCameraStream:
                 return None
             return self._latest_frame.copy()
 
-    def grab_single_frame(self, timeout_s: float = 4.0) -> Optional[np.ndarray]:
+    def grab_single_frame(self, timeout_s: float = 4.0) -> np.ndarray | None:
         """Convenience method to grab one frame, starting the stream briefly if needed."""
         started_here = False
         if self._thread is None or not self._thread.is_alive():
@@ -156,7 +156,7 @@ class RobotCameraStream:
                     if frame is not None:
                         fps_start, fps_frames = self._publish_frame(frame, fps_start, fps_frames)
 
-    def _stream_opencv_capture(self, source: Union[str, int]) -> None:
+    def _stream_opencv_capture(self, source: str | int) -> None:
         cap = cv2.VideoCapture(source)
         if not cap.isOpened():
             raise RuntimeError(f"Could not open video source: {source}")

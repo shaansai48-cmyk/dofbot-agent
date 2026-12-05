@@ -1,20 +1,17 @@
 """
 Yahboom DOFBOT Hardware Transport Layer (HTTP /init + TCP Port 6000) & Dry-Run Simulator.
 """
-from abc import ABC, abstractmethod
 import socket
 import threading
 import time
-from typing import Optional
+from abc import ABC, abstractmethod
+
 import requests
 
 from dofbotagent.config import DofbotConfig
 from dofbotagent.domain.protocol import (
     decode_read_all,
-    encode_home,
     encode_read_all,
-    encode_servo,
-    encode_servo6,
 )
 
 
@@ -38,7 +35,7 @@ class DofbotTransport(ABC):
         """Send a raw `$...#` Yahboom command frame and optionally return reply text."""
 
     @abstractmethod
-    def read_pose(self) -> Optional[list[int]]:
+    def read_pose(self) -> list[int] | None:
         """Read current 6-DOF servo angles."""
 
 
@@ -51,7 +48,7 @@ class YahboomTCPClient(DofbotTransport):
 
     def __init__(self, config: DofbotConfig):
         self.config = config
-        self._sock: Optional[socket.socket] = None
+        self._sock: socket.socket | None = None
         self._lock = threading.Lock()
         self._connected = False
         self.last_error: str = ""
@@ -77,7 +74,7 @@ class YahboomTCPClient(DofbotTransport):
                 banner = b""
                 try:
                     banner = sock.recv(1024)
-                except socket.timeout:
+                except TimeoutError:
                     print(
                         "[WARN] Connected to DOFBOT TCP:6000, but no handshake banner arrived — "
                         "close any other client (e.g., YahboomRobot iOS app or another dofbot-agent)."
@@ -124,7 +121,7 @@ class YahboomTCPClient(DofbotTransport):
                 try:
                     data = self._sock.recv(1024).decode("utf-8", errors="ignore")
                     return data
-                except socket.timeout:
+                except TimeoutError:
                     return ""
                 finally:
                     self._sock.settimeout(prev_timeout)
@@ -133,7 +130,7 @@ class YahboomTCPClient(DofbotTransport):
                 self.last_error = f"TCP send error: {e}"
                 raise ConnectionError(self.last_error) from e
 
-    def read_pose(self) -> Optional[list[int]]:
+    def read_pose(self) -> list[int] | None:
         reply = self.send_frame(encode_read_all(), expect_reply=True, timeout_s=2.0)
         return decode_read_all(reply)
 
@@ -144,7 +141,7 @@ class SimulatedDofbotClient(DofbotTransport):
     and verifying protocol framing without physically moving the robot arm.
     """
 
-    def __init__(self, initial_pose: Optional[list[int]] = None):
+    def __init__(self, initial_pose: list[int] | None = None):
         self.pose: list[int] = list(initial_pose) if initial_pose else [90, 135, 20, 25, 90, 30]
         self.torque_enabled: bool = True
         self.rgb_code: int = 0
@@ -203,6 +200,6 @@ class SimulatedDofbotClient(DofbotTransport):
                     self.pose = [90, 135, 20, 25, 90, 30]
             return ""
 
-    def read_pose(self) -> Optional[list[int]]:
+    def read_pose(self) -> list[int] | None:
         reply = self.send_frame(encode_read_all(), expect_reply=True)
         return decode_read_all(reply)

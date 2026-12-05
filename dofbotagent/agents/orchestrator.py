@@ -8,16 +8,16 @@ Wires all four specialized sub-agents together with Gemina's `PipelineTracer`:
 """
 import threading
 import time
-from typing import Optional
+
 import numpy as np
 
-from dofbotagent.core.tracing import PipelineTracer
 from dofbotagent.agents.executor_agent import ExecutorAgent
 from dofbotagent.agents.perception_agent import PerceptionAgent
 from dofbotagent.agents.planner_agent import PlannerAgent
 from dofbotagent.agents.safety_agent import SafetyAgent
 from dofbotagent.agents.scene_agent import SceneUnderstandingAgent
 from dofbotagent.config import DofbotConfig
+from dofbotagent.core.tracing import PipelineTracer
 from dofbotagent.domain.models import (
     ActionType,
     ExecutionResult,
@@ -39,12 +39,12 @@ class DofbotMultiAgentOrchestrator:
 
     def __init__(
         self,
-        config: Optional[DofbotConfig] = None,
+        config: DofbotConfig | None = None,
         *,
-        transport: Optional[DofbotTransport] = None,
-        camera: Optional[RobotCameraStream] = None,
-        recognizer: Optional[LocalFaceRecognizer] = None,
-        planner: Optional[PlannerAgent] = None,
+        transport: DofbotTransport | None = None,
+        camera: RobotCameraStream | None = None,
+        recognizer: LocalFaceRecognizer | None = None,
+        planner: PlannerAgent | None = None,
     ):
         self.config = config or DofbotConfig.from_env()
         self.transport: DofbotTransport = transport or (
@@ -65,10 +65,10 @@ class DofbotMultiAgentOrchestrator:
 
         # Closed-loop local facial recognition tracking & human search state
         self._track_stop = threading.Event()
-        self._track_thread: Optional[threading.Thread] = None
+        self._track_thread: threading.Thread | None = None
         self.tracking_active: bool = False
         self.search_active: bool = False
-        self.tracking_target_name: Optional[str] = None
+        self.tracking_target_name: str | None = None
         self.greet_on_recognize: bool = False
         self._greeted_identities: dict[str, float] = {}
         self._greet_cooldown_s: float = 20.0
@@ -81,8 +81,8 @@ class DofbotMultiAgentOrchestrator:
         self,
         question: str = "Briefly describe what the robot camera sees: any people, where they are, and key objects.",
         *,
-        frame: Optional[np.ndarray] = None,
-        tracer: Optional[PipelineTracer] = None,
+        frame: np.ndarray | None = None,
+        tracer: PipelineTracer | None = None,
     ) -> str:
         """Capture a live frame from DOFBOT and run local RTX 3080 Ti Ollama VLM scene understanding."""
         if frame is None:
@@ -114,7 +114,7 @@ class DofbotMultiAgentOrchestrator:
         self,
         text: str,
         *,
-        tracer: Optional[PipelineTracer] = None,
+        tracer: PipelineTracer | None = None,
     ) -> ExecutionResult:
         """Run full multi-agent pipeline (L2 Plan -> L3 Safety -> L4 Execute) for a text command."""
         own_tracer = tracer is None
@@ -231,11 +231,11 @@ class DofbotMultiAgentOrchestrator:
 
     def tracking_tick(
         self,
-        frame: Optional[np.ndarray] = None,
+        frame: np.ndarray | None = None,
         *,
-        target_name: Optional[str] = None,
-        tracer: Optional[PipelineTracer] = None,
-    ) -> tuple[VisionState, Optional[ExecutionResult]]:
+        target_name: str | None = None,
+        tracer: PipelineTracer | None = None,
+    ) -> tuple[VisionState, ExecutionResult | None]:
         """
         Execute one closed-loop L1 -> L2 -> L3 -> L4 visual-servoing & human-search cycle:
         1. L1 Perception detects & recognizes faces (and HOG human body cues if no face yet).
@@ -329,7 +329,7 @@ class DofbotMultiAgentOrchestrator:
     def start_tracking(
         self,
         *,
-        target_name: Optional[str] = None,
+        target_name: str | None = None,
         greet_on_recognize: bool = False,
         auto_search: bool = True,
         start_searching_immediately: bool = False,
