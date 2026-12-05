@@ -27,9 +27,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--dry-run", action="store_true", help="Use built-in 6-DOF simulator instead of live robot")
     p.add_argument("--no-llm", action="store_true", help="Disable LLM planner (deterministic commands only)")
     p.add_argument("--name", default=None, help="Robot wake name (default: dofbot)")
-    p.add_argument("--voice", action="store_true", help="Enable Agent Mode microphone (wake name 'Dofbot') & speaker replies")
+    p.add_argument("--voice", action="store_true", help="Enable Agent Mode microphone (wake name 'Dofbot') + GPU live speech translation + speaker replies")
     p.add_argument("--speak", action="store_true", help="Speak CLI replies aloud via speaker even when typing")
-    p.add_argument("--mic-source", choices=["local", "robot"], default=None, help="Mic source: 'local' laptop mic or 'robot' USB camera mic over SSH")
+    p.add_argument("--mic-source", choices=["auto", "local", "robot"], default=None, help="Mic source: 'auto' (robot HTTP mic -> laptop mic), 'local' (laptop), or 'robot' (Jetson USB camera mic)")
+    p.add_argument("--whisper-model", default=None, help="Whisper model for GPU STT/translation (default: small; also tiny, base, medium, large-v3)")
+    p.add_argument("--task", choices=["translate", "transcribe"], default=None, help="Speech task: 'translate' (any language -> English on GPU) or 'transcribe'")
+    p.add_argument("--language", default=None, help="Optional spoken language code (e.g. 'de', 'hi', 'es', 'en'); omit for auto-detect")
     p.add_argument("--no-wake-word", action="store_true", help="Respond to all speech without requiring the wake name 'Dofbot'")
     p.add_argument("-c", "--command", default=None, help="Execute a single command and exit")
     return p
@@ -52,6 +55,12 @@ def main(argv: list[str] | None = None) -> int:
         cfg.robot_name = args.name.strip().lower()
     if args.mic_source:
         cfg.voice_mic_source = args.mic_source
+    if args.whisper_model:
+        cfg.voice_whisper_model = args.whisper_model
+    if args.task:
+        cfg.voice_task = args.task
+    if args.language:
+        cfg.voice_language = args.language
     if args.no_wake_word:
         cfg.voice_require_wake_word = False
     if args.voice or args.speak:

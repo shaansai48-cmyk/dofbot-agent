@@ -43,7 +43,8 @@ flowchart LR
 - **Dynamic Visual Calculation API (`DynamicVisualController`):** Eliminates tracking jitter/oscillation via adaptive EMA smoothing, per-axis hysteresis lock (enter `<= 32 px`, stay locked until `>= 60 px`), optical FOV-to-angle mapping (`58°×44°`), bounding-box distance-adaptive damping, and move-settle latency compensation. Also exposed as the `dofbot_calculate_visual_motion` MCP tool.
 - **Smooth Search & Follow-on-Find:** Gentle serpentine multi-elevation room search that immediately transitions onto recognized faces, humans, or objects (`/find` or `/find cup`) on the very next camera move.
 - **Sitting Dog Mode (`/dog`, `--dog`, `[DOG]` HUD button, `dofbot_dog_mode`):** Lifelike companion behavior where **Dofbot** sits upright like a dog, looks across a full vertical range (up at standing humans down to `-62°` below horizontal to sniff the table/paws), performs inquisitive wrist-roll head-tilts (`S5 ±22°`), **shakes hands** (`/shake` or when you extend a hand), **inspects objects/hands** (`/inspect`), and **tries holding an object if given** (`/hold` / `/drop`, preserving grip across looks!).
-- **Agent Mode Voice (Mic + Speaker, Wake Name `"Dofbot"`):** Run `dofbot-agent --voice` (or `/voice on`) to talk directly to **Dofbot** using your microphone (local PipeWire/ALSA mic or robot USB camera mic via `--mic-source robot`), local `faster-whisper` STT primed with `"Dofbot"` vocabulary, and natural TTS speaker replies (`edge-tts` / `spd-say`).
+- **Agent Mode Voice & GPU Live Speech Translation (Wake Name `"Dofbot"`):** Run `dofbot-agent --voice` (or `/voice on`) to speak to **Dofbot** in **any language** — multilingual `faster-whisper small` runs live on your RTX GPU (`task=translate`, auto-detecting language and translating straight into English commands!) with natural TTS speaker replies (`edge-tts` / `spd-say`).
+  - **Flexible Mic Sources (`--mic-source auto|local|robot` or `/mic local|robot|auto`):** Use your **laptop mic** (`local`) directly, or stream DOFBOT's built-in USB camera mic (`plughw:2,0`) from the Jetson Nano via the <8 MB stdlib relay [`scripts/jetson_mic_server.py`](./scripts/jetson_mic_server.py) (`http://<host>:6501/audio_feed`) or SSH so the Jetson never runs out of its 4 GB RAM.
 - **Interactive Vision HUD (`dofbot-vision`):** Real clickable on-screen `< > ^ v` arrow pad, `FIND`/`TRACK`/`ENROLL`/`WAVE`/`HOME`/`E-STOP`/`DOG` buttons, stability lock ring, Arrow/WASD steering, and optical click-to-look.
 - **Universal AI Harness Integration:** Native **MCP stdio server** (`dofbot-mcp`), **Antigravity plugin bundle**, **Kiro MCP & steering config**, **Claude/Cursor `.mcp.json`**, and **offline 6-DOF simulator (`--dry-run`)**.
 
@@ -79,8 +80,16 @@ cp .env.example .env
 
 ### 4. Run
 ```bash
-# Voice-enabled Agent Mode (say "Hey Dofbot, shake hands", "Dofbot, dog mode", "Dofbot, hold this")
+# Voice-enabled Agent Mode + GPU live speech translation (speak ANY language: "Hey Dofbot, ...")
+# Uses --mic-source auto (Jetson mic relay :6501 if running, else laptop mic)
 dofbot-agent --host 192.168.50.76 --voice
+
+# Force laptop mic or DOFBOT's Jetson USB camera mic explicitly
+dofbot-agent --host 192.168.50.76 --voice --mic-source local
+dofbot-agent --host 192.168.50.76 --voice --mic-source robot
+
+# Optional on the Jetson Nano (0 pip deps, <8 MB RAM) to stream the robot's USB camera mic:
+# python3 scripts/jetson_mic_server.py --port 6501 --device plughw:2,0
 
 # Sitting Dog Mode with live HUD + optional voice ("Dofbot" listens & speaks!)
 dofbot-vision --host 192.168.50.76 --dog --voice

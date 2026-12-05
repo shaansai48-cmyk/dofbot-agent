@@ -51,8 +51,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--find", "--search", dest="find", action="store_true", help="Start smooth room sweep that follows recognized faces, humans, or objects")
     p.add_argument("--find-object", default=None, help="Search for and smoothly follow a specific object label (e.g. 'cup', 'bottle', 'cell phone')")
     p.add_argument("--dog", action="store_true", help="Start sitting Dog Mode (looks around at humans & things with curious head-tilts)")
-    p.add_argument("--voice", action="store_true", help="Enable mic listening (wake name 'Dofbot') & spoken speaker replies")
-    p.add_argument("--mic-source", choices=["local", "robot"], default=None, help="Mic source: 'local' or 'robot'")
+    p.add_argument("--voice", action="store_true", help="Enable mic listening (wake name 'Dofbot') + GPU live speech translation + speaker replies")
+    p.add_argument("--mic-source", choices=["auto", "local", "robot"], default=None, help="Mic source: 'auto', 'local' (laptop), or 'robot' (Jetson USB camera mic)")
+    p.add_argument("--whisper-model", default=None, help="Whisper model for GPU STT/translation (default: small)")
+    p.add_argument("--task", choices=["translate", "transcribe"], default=None, help="Speech task: 'translate' (any language -> English) or 'transcribe'")
     p.add_argument("--no-wake-word", action="store_true", help="Listen without requiring wake name 'Dofbot'")
     p.add_argument("--no-search", action="store_true", help="Disable auto search sweep when --track has no face in view")
     p.add_argument("--target", default=None, help="Track only a specific enrolled person name (e.g. 'owner')")
@@ -75,6 +77,10 @@ def main(argv: list[str] | None = None) -> int:
         cfg.dry_run = True
     if args.mic_source:
         cfg.voice_mic_source = args.mic_source
+    if args.whisper_model:
+        cfg.voice_whisper_model = args.whisper_model
+    if args.task:
+        cfg.voice_task = args.task
     if args.no_wake_word:
         cfg.voice_require_wake_word = False
     if args.voice:

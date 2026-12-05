@@ -5,10 +5,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ## [1.2.0] - 2026-12-05
 ### Added
-- **Agent Mode Voice (Mic + Speaker, Wake Name `"Dofbot"`):**
-  - Added [voice_io.py](dofbotagent/infrastructure/voice_io.py) (`DofbotVoiceAssistant`, `DofbotSpeaker`, `LocalWhisperSTT`, `extract_wake_command`).
-  - Supports PipeWire (`pw-record`) / ALSA (`arecord`) local laptop mic or optional SSH DOFBOT USB camera mic (`--mic-source robot`), RMS VAD with echo-self-trigger lockout while speaking, local `faster-whisper` STT primed with `"Dofbot"` vocabulary, 8-second follow-up conversation window, and `edge-tts` / `spd-say` speaker output.
-  - Wired into `dofbot-agent --voice` (plus `--speak`, `--no-wake-word`, `/voice on|off`, `/listen`, `/say`), `dofbot-vision --voice`, and MCP tool `dofbot_speak`.
+- **Agent Mode Voice & GPU Live Multilingual Speech Translation (Wake Name `"Dofbot"`):**
+  - Added [voice_io.py](dofbotagent/infrastructure/voice_io.py) (`DofbotVoiceAssistant`, `DofbotSpeaker`, `LocalWhisperSTT`, `SpeechResult`, `AudioChunkStream`, `open_mic_stream`, `extract_wake_command`).
+  - Runs multilingual `faster-whisper small` (`task="translate"`) on RTX GPU (`cuda float16`, with automatic `libcublas.so.12` preloading + verified warmup + CPU `int8` fallback) to auto-detect ANY spoken language and translate live into English commands (~235 ms on RTX 3080 Ti).
+  - Supports three seamless mic sources (`--mic-source auto|local|robot` & `/mic auto|local|robot`): laptop PipeWire/ALSA mic (`local`), DOFBOT Jetson USB camera mic (`robot`, via zero-dependency <8 MB relay `scripts/jetson_mic_server.py` on `:6501/audio_feed` or SSH), or automatic detection (`auto`).
+  - Wired into `dofbot-agent --voice` (plus `--whisper-model`, `--task translate|transcribe`, `--language`, `--speak`, `/voice on|off`, `/mic`, `/translate on|off`, `/listen`, `/say`), `dofbot-vision --voice`, and MCP tool `dofbot_speak`.
 - **Full >90° Downward Vertical Range:**
   - Fixed shoulder-assist kinematics (`pitch_from_horizon ≈ s2 + s3 + s4 - 180`) in `DynamicVisualController`, `VisualServoPID`, and `DogBehaviorEngine` so the camera pitches cleanly down to `-62°` below horizontal (`s3=0, s4=0`, forward shoulder lean down to `66°`).
   - Added deep downward table/floor sniff glances (`dog_sniff_down`) to `DOG_GLANCE_SPOTS`.

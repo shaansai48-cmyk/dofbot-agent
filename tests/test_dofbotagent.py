@@ -53,8 +53,11 @@ from dofbotagent.infrastructure.robot_client import SimulatedDofbotClient
 from dofbotagent.infrastructure.voice_io import (
     DofbotSpeaker,
     DofbotVoiceAssistant,
+    LocalWhisperSTT,
+    SpeechResult,
     clean_text_for_speech,
     extract_wake_command,
+    open_mic_stream,
 )
 from dofbotagent.plugin import create_dofbot_agent
 
@@ -634,15 +637,92 @@ class TestDofbotVoiceAssistant(unittest.TestCase):
         self.assertEqual(rep, "OK:shake hands")
         self.assertEqual(executed, ["shake hands"])
 
-        # CommandRouter handles ANSI escape sequences, punctuation, greetings, name, and "say hi"
+        # CommandRouter handles ANSI escape sequences, punctuation, greetings, name, /mic, /translate, and "say hi"
         plugin = create_dofbot_agent(config=cfg)
         try:
             self.assertIn("Dofbot", plugin.handle_message("\x1b[Awhat is your name?"))
             self.assertIn("Dofbot", plugin.handle_message("hi"))
             say_out = plugin.handle_message("say hi")
             self.assertTrue("hi" in say_out.lower() or "speaker" in say_out.lower())
+            self.assertIn("robot", plugin.handle_message("/mic robot"))
+            self.assertEqual(plugin.orchestrator.config.voice_mic_source, "robot")
+            self.assertIn("transcribe", plugin.handle_message("/translate off"))
+            self.assertEqual(plugin.orchestrator.config.voice_task, "transcribe")
+            self.assertIn("translate", plugin.handle_message("/translate on"))
+            self.assertEqual(plugin.orchestrator.config.voice_task, "translate")
         finally:
             plugin.orchestrator.shutdown()
+
+    def test_robot_http_audio_stream_and_multilingual_translation_metadata(self):
+        # Verify `.en` model automatically resolves to multilingual when task='translate'
+        cfg_en = DofbotConfig(dry_run=True, voice_whisper_model="tiny.en", voice_task="translate")
+        stt = LocalWhisperSTT(cfg_en)
+        self.assertEqual(stt.model_name, "tiny")
+
+        # Verify SpeechResult from non-English GPU translation routes cleanly through wake word
+        cfg = DofbotConfig(dry_run=True, enable_llm_planner=False, use_gpu=False, voice_tts_backend="none")
+        logs: list[str] = []
+        cmds: list[str] = []
+        va = DofbotVoiceAssistant(
+            cfg,
+            on_command=lambda c: (cmds.append(c) or f"EXECUTED:{c}"),
+            on_log=logs.append,
+            speaker=DofbotSpeaker(cfg),
+        )
+        va.active_mic_label = "robot-http(192.168.50.76:6501)"
+        sr = SpeechResult(
+            text="Hey Dofbot, shake hands",
+            detected_language="de",
+            language_prob=0.96,
+            task="translate",
+            inference_ms=112.4,
+            device="cuda (float16)",
+        )
+        rep = va.handle_transcript(sr.text, speech_result=sr, now=50.0)
+        self.assertEqual(rep, "EXECUTED:shake hands")
+        self.assertEqual(cmds, ["shake hands"])
+        self.assertTrue(any("DE->EN" in line for line in logs))
+
+        # Mock Jetson HTTP PCM audio relay (`scripts/jetson_mic_server.py`)
+        pcm_payload = (np.arange(1600, dtype="<i2")).tobytes()
+
+        class MockMicHandler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                if self.path == "/audio_feed":
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/octet-stream")
+                    self.end_headers()
+                    for _ in range(4):
+                        try:
+                            self.wfile.write(pcm_payload)
+                            self.wfile.flush()
+                        except Exception:
+                            break
+                else:
+                    self.send_response(404)
+                    self.end_headers()
+
+            def log_message(self, format, *args):
+                pass
+
+        srv = HTTPServer(("127.0.0.1", 0), MockMicHandler)
+        port = srv.server_address[1]
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            cfg_mic = DofbotConfig(host="127.0.0.1", voice_audio_port=port, voice_mic_source="robot")
+            stream, desc = open_mic_stream(cfg_mic)
+            self.assertIsNotNone(stream, desc)
+            assert stream is not None
+            try:
+                self.assertIn("robot-http", desc)
+                chunk = stream.read_exact(3200)
+                self.assertEqual(chunk, pcm_payload)
+            finally:
+                stream.close()
+        finally:
+            srv.shutdown()
+            srv.server_close()
 
 
 class TestStandalonePlugin(unittest.TestCase):

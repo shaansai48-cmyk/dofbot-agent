@@ -80,12 +80,16 @@ class DofbotConfig:
     vlm_model: str = "qwen3.5:4b"
     enable_llm_planner: bool = True
 
-    # Voice assistant settings (Agent Mode mic + speaker, wake name = "dofbot")
+    # Voice assistant & GPU live speech translation settings (wake name = "dofbot")
     robot_name: str = "dofbot"
     voice_enabled: bool = False
     voice_require_wake_word: bool = True
-    voice_mic_source: str = "local"  # "local" (laptop PipeWire/ALSA mic) or "robot" (SSH Jetson USB camera mic)
-    voice_whisper_model: str = "tiny.en"
+    voice_mic_source: str = "auto"  # "auto" (robot HTTP mic -> laptop mic), "local" (laptop), or "robot" (Jetson USB mic)
+    voice_audio_port: int = 6501  # Optional Jetson HTTP raw PCM mic relay port (`scripts/jetson_mic_server.py`)
+    jetson_ssh_user: str = "jetson"
+    voice_whisper_model: str = "small"  # Multilingual Whisper for GPU live speech translation (tiny/base/small/medium)
+    voice_task: str = "translate"  # "translate" (any language -> English live on GPU) or "transcribe"
+    voice_language: str | None = None  # None = auto-detect spoken language
     voice_tts_backend: str = "auto"  # "auto" (edge-tts -> spd-say -> espeak), "spd-say", "edge", "none"
     voice_tts_voice: str = "en-US-GuyNeural"
     voice_vad_threshold: float = 0.015
@@ -102,6 +106,10 @@ class DofbotConfig:
     @property
     def video_feed_url(self) -> str:
         return f"http://{self.host}:{self.video_port}/video_feed"
+
+    @property
+    def audio_feed_url(self) -> str:
+        return f"http://{self.host}:{self.voice_audio_port}/audio_feed"
 
     @classmethod
     def from_env(cls) -> "DofbotConfig":
@@ -134,8 +142,12 @@ class DofbotConfig:
             robot_name=os.environ.get("DOFBOT_NAME", "dofbot").strip().lower() or "dofbot",
             voice_enabled=_bool("DOFBOT_VOICE_ENABLED", False),
             voice_require_wake_word=_bool("DOFBOT_VOICE_WAKE_WORD", True),
-            voice_mic_source=os.environ.get("DOFBOT_MIC_SOURCE", "local"),
-            voice_whisper_model=os.environ.get("DOFBOT_WHISPER_MODEL", "tiny.en"),
+            voice_mic_source=os.environ.get("DOFBOT_MIC_SOURCE", "auto"),
+            voice_audio_port=int(os.environ.get("DOFBOT_AUDIO_PORT", "6501")),
+            jetson_ssh_user=os.environ.get("DOFBOT_JETSON_USER", "jetson"),
+            voice_whisper_model=os.environ.get("DOFBOT_WHISPER_MODEL", "small"),
+            voice_task=os.environ.get("DOFBOT_VOICE_TASK", "translate"),
+            voice_language=os.environ.get("DOFBOT_VOICE_LANGUAGE") or None,
             voice_tts_backend=os.environ.get("DOFBOT_TTS_BACKEND", "auto"),
             voice_tts_voice=os.environ.get("DOFBOT_TTS_VOICE", "en-US-GuyNeural"),
         )

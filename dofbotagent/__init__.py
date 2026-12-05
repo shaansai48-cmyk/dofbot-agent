@@ -7,9 +7,12 @@ from dofbotagent.domain.visual_engine import (
     VisualTargetObservation,
 )
 from dofbotagent.infrastructure.voice_io import (
+    AudioChunkStream,
     DofbotSpeaker,
     DofbotVoiceAssistant,
+    SpeechResult,
     extract_wake_command,
+    open_mic_stream,
 )
 from dofbotagent.plugin import DofbotAgentPlugin, create_dofbot_agent
 
@@ -23,8 +26,11 @@ __all__ = [
     "VisualMotionCalculation",
     "DogBehaviorEngine",
     "DogMood",
+    "AudioChunkStream",
     "DofbotSpeaker",
     "DofbotVoiceAssistant",
+    "SpeechResult",
     "extract_wake_command",
+    "open_mic_stream",
     "__version__",
 ]

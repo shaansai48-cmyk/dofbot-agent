@@ -17,7 +17,7 @@ KNOWN_SLASH_COMMANDS = [
     "/servo", "/move", "/wave", "/nod", "/shake", "/inspect", "/hold", "/drop",
     "/grip", "/rgb", "/action", "/scenario", "/calibrate", "/estop", "/torque",
     "/see", "/describe", "/vlm", "/enroll", "/faces", "/forget",
-    "/track", "/find", "/search", "/dog", "/voice", "/listen", "/say", "/quit",
+    "/track", "/find", "/search", "/dog", "/voice", "/mic", "/translate", "/listen", "/say", "/quit",
 ]
 
 
@@ -43,7 +43,9 @@ HELP_TEXT = """🤖 Dofbot Multi-Agent Commands:
   /find [object|name]     - Smooth room search that immediately follows recognized faces, humans, or objects
   /track [name|stop]      - Start/stop damped, hysteresis-locked facial recognition tracking
   /dog [on|stop]          - Sitting Dog Mode: looks up/down around humans & things, shakes hands, inspects & holds objects
-  /voice [on|off]         - Toggle Agent Mode microphone (wake name: 'Dofbot') & speaker replies
+  /voice [on|off]         - Toggle Agent Mode microphone (wake name: 'Dofbot') + GPU live speech translation
+  /mic <auto|local|robot> - Switch audio input between laptop mic, DOFBOT USB camera mic, or auto
+  /translate <on|off>     - Toggle live multilingual GPU speech translation (any language -> English)
   /listen                 - Push-to-talk: listen for one spoken command right now
   /say <text>             - Make Dofbot speak aloud via speaker
   <natural language>      - Ask in plain English (planned via Gemini -> local 16GB Ollama)"""
@@ -69,7 +71,8 @@ class DofbotCommandRouter:
                 f"{h['ticker_line']}\n"
                 f"  • Robot Name     : {h['robot_name'].title()}\n"
                 f"  • Vision Backend : {h['vision_backend']}\n"
-                f"  • Voice / TTS    : {'LISTENING' if h['voice_active'] else 'OFF'} (speaker={h['speaker_backend']})\n"
+                f"  • Voice / TTS    : {'LISTENING' if h['voice_active'] else 'OFF'} "
+                f"(mic={h['active_mic']}, stt={h['whisper_model']}/{h['voice_task']}, speaker={h['speaker_backend']})\n"
                 f"  • Holding Object : {h['held_object_label'] or 'None'}\n"
                 f"  • Video Stream   : {self.orchestrator.config.video_feed_url}\n"
                 f"  • Named Poses    : {', '.join(sorted(NAMED_POSES.keys()))}"
@@ -81,6 +84,37 @@ class DofbotCommandRouter:
 
         if clean_low in ("/voice off", "/voice stop", "voice off", "stop voice", "mute"):
             return self.orchestrator.stop_voice_mode()
+
+        if clean_low.startswith("/mic"):
+            parts = clean_low.split()
+            if len(parts) < 2 or parts[1] not in ("auto", "local", "robot"):
+                return (
+                    f"🎙️ Current mic source: `{self.orchestrator.config.voice_mic_source}` "
+                    f"(active: `{self.orchestrator.health_status()['active_mic']}`). "
+                    f"Usage: `/mic <auto|local|robot>`"
+                )
+            new_src = parts[1]
+            was_on = bool(self.orchestrator.voice_assistant and self.orchestrator.voice_assistant.is_running)
+            if was_on:
+                self.orchestrator.stop_voice_mode()
+            self.orchestrator.config.voice_mic_source = new_src
+            if was_on:
+                _ok, msg = self.orchestrator.start_voice_mode(on_command=self.execute_text)
+                return msg
+            return f"🎙️ Mic source set to `{new_src}` (run `/voice on` or `/listen` to start)."
+
+        if clean_low.startswith("/translate"):
+            parts = clean_low.split()
+            if len(parts) < 2 or parts[1] not in ("on", "off"):
+                return (
+                    f"🌐 Live GPU speech translation is currently `{self.orchestrator.config.voice_task}` "
+                    f"(model=`{self.orchestrator.config.voice_whisper_model}`). Usage: `/translate <on|off>`"
+                )
+            self.orchestrator.config.voice_task = "translate" if parts[1] == "on" else "transcribe"
+            return (
+                f"🌐 Speech task set to `{self.orchestrator.config.voice_task}` "
+                f"({'any spoken language -> English live on GPU' if parts[1] == 'on' else 'same-language transcription'})."
+            )
 
         if clean_low in ("/listen", "listen"):
             from dofbotagent.infrastructure.voice_io import DofbotVoiceAssistant
