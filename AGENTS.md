@@ -3,7 +3,7 @@
 This repository provides a **5-agent Yahboom DOFBOT 6-DOF robot arm controller**, GPU-accelerated vision pipeline (**YOLO11-pose + YuNet/SFace CUDA + Ollama VLM**), and a **Model Context Protocol (MCP)** stdio server (`dofbot-mcp`).
 
 ## Harness Integration Summary
-- **MCP Server:** `dofbot-mcp --no-llm` (stdio JSON-RPC 2.0) — exposes 11 robotics & vision tools (`dofbot_status`, `dofbot_move_joints`, `dofbot_move_servo`, `dofbot_pose`, `dofbot_rgb`, `dofbot_estop`, `dofbot_torque_on`, `dofbot_see`, `dofbot_describe_scene`, `dofbot_face_manage`, `dofbot_command`).
+- **MCP Server:** `dofbot-mcp --no-llm` (stdio JSON-RPC 2.0) — exposes 14 robotics, vision, dog-mode & voice tools (`dofbot_status`, `dofbot_move_joints`, `dofbot_move_servo`, `dofbot_pose`, `dofbot_rgb`, `dofbot_estop`, `dofbot_torque_on`, `dofbot_see`, `dofbot_describe_scene`, `dofbot_face_manage`, `dofbot_dog_mode`, `dofbot_calculate_visual_motion`, `dofbot_speak`, `dofbot_command`).
 - **Antigravity (`agy`):** Native plugin bundle at `.agents/plugins/dofbot-agent/` (auto-discovered in workspace or installable via `agy plugin install`).
 - **Amazon Kiro:** Ready-to-use `.kiro/settings/mcp.json` and `.kiro/steering/dofbot-agent.md`.
 - **Claude Code / Cursor:** Ready-to-use root `.mcp.json`.
