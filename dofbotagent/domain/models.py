@@ -29,6 +29,10 @@ class ActionType(StrEnum):
     SEARCH_STOP = "SEARCH_STOP"
     DOG_START = "DOG_START"
     DOG_STOP = "DOG_STOP"
+    SHAKE_HAND = "SHAKE_HAND"
+    INSPECT = "INSPECT"
+    HOLD_OBJECT = "HOLD_OBJECT"
+    DROP_OBJECT = "DROP_OBJECT"
     ENROLL_FACE = "ENROLL_FACE"
     NOOP = "NOOP"
 
@@ -69,7 +73,9 @@ NAMED_POSES: dict[str, tuple[int, int, int, int, int, int, int]] = {
     "look_up": (90, 110, 50, 65, 90, 30, 1000),
     "look_down": (90, 125, 0, 0, 90, 30, 1000),
     "track_ready": (90, 120, 35, 50, 90, 30, 1000),
-    "dog_sit": (90, 112, 42, 62, 90, 35, 1000),
+    "dog_sit": (90, 118, 28, 48, 90, 35, 1000),
+    "dog_sniff_down": (90, 104, 4, 10, 90, 35, 900),
+    "dog_paw": (90, 66, 52, 62, 90, 55, 800),
     "rest": (90, 150, 0, 0, 90, 30, 1200),
 }
 
@@ -126,6 +132,9 @@ class HumanDetection(BaseModel):
     confidence: float
     keypoints: list[tuple[float, float, float]] = Field(default_factory=list)
     is_waving: bool = False
+    hand_extended: bool = False
+    hand_cx: float | None = None
+    hand_cy: float | None = None
 
 
 class ObjectDetection(BaseModel):

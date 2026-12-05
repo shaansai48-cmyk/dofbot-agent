@@ -80,6 +80,16 @@ class DofbotConfig:
     vlm_model: str = "qwen3.5:4b"
     enable_llm_planner: bool = True
 
+    # Voice assistant settings (Agent Mode mic + speaker, wake name = "dofbot")
+    robot_name: str = "dofbot"
+    voice_enabled: bool = False
+    voice_require_wake_word: bool = True
+    voice_mic_source: str = "local"  # "local" (laptop PipeWire/ALSA mic) or "robot" (SSH Jetson USB camera mic)
+    voice_whisper_model: str = "tiny.en"
+    voice_tts_backend: str = "auto"  # "auto" (edge-tts -> spd-say -> espeak), "spd-say", "edge", "none"
+    voice_tts_voice: str = "en-US-GuyNeural"
+    voice_vad_threshold: float = 0.015
+
     # Tracing & persistence
     pipeline_trace_path: str = field(
         default_factory=lambda: str(DATA_DIR / "pipeline_trace.jsonl")
@@ -121,4 +131,11 @@ class DofbotConfig:
             ollama_model=os.environ.get("DOFBOT_OLLAMA_MODEL", "qwen2.5-coder:14b"),
             vlm_model=os.environ.get("DOFBOT_VLM_MODEL", "qwen3.5:4b"),
             enable_llm_planner=_bool("DOFBOT_ENABLE_LLM_PLANNER", True),
+            robot_name=os.environ.get("DOFBOT_NAME", "dofbot").strip().lower() or "dofbot",
+            voice_enabled=_bool("DOFBOT_VOICE_ENABLED", False),
+            voice_require_wake_word=_bool("DOFBOT_VOICE_WAKE_WORD", True),
+            voice_mic_source=os.environ.get("DOFBOT_MIC_SOURCE", "local"),
+            voice_whisper_model=os.environ.get("DOFBOT_WHISPER_MODEL", "tiny.en"),
+            voice_tts_backend=os.environ.get("DOFBOT_TTS_BACKEND", "auto"),
+            voice_tts_voice=os.environ.get("DOFBOT_TTS_VOICE", "en-US-GuyNeural"),
         )

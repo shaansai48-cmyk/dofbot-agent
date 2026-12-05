@@ -387,6 +387,9 @@ class LocalFaceRecognizer:
             head_cx = round(x1 + bw * 0.5, 1)
             head_cy = round(y1 + bh * 0.18, 1)
             is_waving = False
+            hand_extended = False
+            hand_cx: float | None = None
+            hand_cy: float | None = None
 
             if kpts_all is not None and i < len(kpts_all):
                 kp = kpts_all[i]  # (17, 3) -> x, y, conf
@@ -411,6 +414,24 @@ class LocalFaceRecognizer:
                         if kp[wrist_idx, 1] < kp[sh_idx, 1] - max(20.0, bh * 0.08):
                             is_waving = True
 
+                # Outstretched hand detection (for Dog Mode inspect-hand & shake-hands):
+                # Wrist visible below shoulder level and extended toward center/lower camera view
+                if not is_waving:
+                    for wrist_idx, elbow_idx, sh_idx in ((9, 7, 5), (10, 8, 6)):
+                        if kp[wrist_idx, 2] >= 0.48 and kp[sh_idx, 2] >= 0.35:
+                            wx, wy = float(kp[wrist_idx, 0]), float(kp[wrist_idx, 1])
+                            sy = float(kp[sh_idx, 1])
+                            in_offer_zone = (wy >= sy + 8.0) and (wy >= h * 0.42) and (w * 0.15 <= wx <= w * 0.85)
+                            arm_out = (
+                                kp[elbow_idx, 2] >= 0.35
+                                and abs(wx - float(kp[sh_idx, 0])) >= max(24.0, bw * 0.18)
+                            ) or (wy >= h * 0.62)
+                            if in_offer_zone and arm_out:
+                                hand_extended = True
+                                hand_cx = round(wx, 1)
+                                hand_cy = round(wy, 1)
+                                break
+
             humans.append(
                 HumanDetection(
                     x=x1,
@@ -422,6 +443,9 @@ class LocalFaceRecognizer:
                     confidence=round(float(confs[i]), 3),
                     keypoints=kpts_list,
                     is_waving=is_waving,
+                    hand_extended=hand_extended,
+                    hand_cx=hand_cx,
+                    hand_cy=hand_cy,
                 )
             )
         humans.sort(key=lambda d: d.w * d.h, reverse=True)
@@ -734,7 +758,22 @@ class LocalFaceRecognizer:
                     if kc >= 0.35:
                         cv2.circle(vis, (int(kx), int(ky)), 3, (0, 255, 200), -1)
             cv2.circle(vis, (int(hum.head_cx), int(hum.head_cy)), 6, box_color, -1)
-            tag = f"HUMAN WAVING! ({hum.confidence:.2f})" if hum.is_waving else f"HUMAN ({hum.confidence:.2f})"
+            if hum.hand_extended and hum.hand_cx is not None and hum.hand_cy is not None:
+                cv2.circle(vis, (int(hum.hand_cx), int(hum.hand_cy)), 9, (255, 255, 0), 2)
+                cv2.putText(
+                    vis,
+                    "HAND",
+                    (int(hum.hand_cx) + 10, int(hum.hand_cy)),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    0.45,
+                    (255, 255, 0),
+                    2,
+                )
+            tag = (
+                f"HUMAN WAVING! ({hum.confidence:.2f})"
+                if hum.is_waving
+                else (f"HUMAN [HAND] ({hum.confidence:.2f})" if hum.hand_extended else f"HUMAN ({hum.confidence:.2f})")
+            )
             cv2.putText(
                 vis,
                 tag,

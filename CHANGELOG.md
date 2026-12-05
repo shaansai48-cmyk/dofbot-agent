@@ -3,6 +3,19 @@
 All notable changes to `dofbot-agent` will be documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.2.0] - 2026-12-05
+### Added
+- **Agent Mode Voice (Mic + Speaker, Wake Name `"Dofbot"`):**
+  - Added [voice_io.py](dofbotagent/infrastructure/voice_io.py) (`DofbotVoiceAssistant`, `DofbotSpeaker`, `LocalWhisperSTT`, `extract_wake_command`).
+  - Supports PipeWire (`pw-record`) / ALSA (`arecord`) local laptop mic or optional SSH DOFBOT USB camera mic (`--mic-source robot`), RMS VAD with echo-self-trigger lockout while speaking, local `faster-whisper` STT primed with `"Dofbot"` vocabulary, 8-second follow-up conversation window, and `edge-tts` / `spd-say` speaker output.
+  - Wired into `dofbot-agent --voice` (plus `--speak`, `--no-wake-word`, `/voice on|off`, `/listen`, `/say`), `dofbot-vision --voice`, and MCP tool `dofbot_speak`.
+- **Full >90° Downward Vertical Range:**
+  - Fixed shoulder-assist kinematics (`pitch_from_horizon ≈ s2 + s3 + s4 - 180`) in `DynamicVisualController`, `VisualServoPID`, and `DogBehaviorEngine` so the camera pitches cleanly down to `-62°` below horizontal (`s3=0, s4=0`, forward shoulder lean down to `66°`).
+  - Added deep downward table/floor sniff glances (`dog_sniff_down`) to `DOG_GLANCE_SPOTS`.
+- **Interactive Dog Behaviors (Shake Hands, Inspect Hand/Object, Hold/Drop Given Object):**
+  - Added `ActionType.SHAKE_HAND`, `INSPECT`, `HOLD_OBJECT`, `DROP_OBJECT` and YOLO11n-pose outstretched-hand detection (`hand_extended`, `hand_cx`, `hand_cy`).
+  - In Dog Mode, extending a hand triggers an automatic friendly paw handshake; holding a graspable object close triggers a downward lean-in inspect followed by open-reach-grasp-proud-lift holding (preserving closed grip `S6=128` across subsequent looks until `/drop`).
+
 ## [1.1.0] - 2026-12-05
 ### Added
 - **Dynamic Visual Calculation API (`dofbotagent.domain.visual_engine`):**

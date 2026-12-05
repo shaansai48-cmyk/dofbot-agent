@@ -10,24 +10,27 @@ from dofbotagent.domain.models import NAMED_POSES
 
 KNOWN_SLASH_COMMANDS = [
     "/help", "/status", "/pose", "/home", "/look", "/look_up", "/rest", "/look_front",
-    "/look_down", "/track_ready", "/dog_sit", "/center", "/servo", "/move", "/wave",
-    "/nod", "/grip", "/rgb", "/action", "/scenario", "/calibrate", "/estop",
-    "/torque", "/see", "/describe", "/vlm", "/enroll", "/faces", "/forget",
-    "/track", "/find", "/search", "/dog", "/quit",
+    "/look_down", "/track_ready", "/dog_sit", "/dog_sniff_down", "/dog_paw", "/center",
+    "/servo", "/move", "/wave", "/nod", "/shake", "/inspect", "/hold", "/drop",
+    "/grip", "/rgb", "/action", "/scenario", "/calibrate", "/estop", "/torque",
+    "/see", "/describe", "/vlm", "/enroll", "/faces", "/forget",
+    "/track", "/find", "/search", "/dog", "/voice", "/listen", "/say", "/quit",
 ]
 
 
-HELP_TEXT = """🤖 DofbotAgent Multi-Agent Commands:
-  /status                 - Robot connection, pose, GPU vision backend, camera FPS & enrolled faces
+HELP_TEXT = """🤖 Dofbot Multi-Agent Commands:
+  /status                 - Robot connection, pose, GPU vision backend, voice state & enrolled faces
   /pose                   - Read current 6-DOF servo angles from DOFBOT
-  /home | /look | /look_up | /dog_sit | /rest - Move to preset poses (also: look_front, look_down, track_ready)
+  /home | /look | /look_up | /look_down | /dog_sit | /dog_sniff_down | /rest - Preset poses
   /servo <1-6> <angle>    - Move a single servo (e.g. /servo 1 120)
-  /move <a1..a6> [ms]     - Move all 6 servos safely (e.g. /move 90 120 35 50 90 30 800)
-  /wave | /nod            - Run expressive wave or nod gesture
+  /move <a1..a6> [ms]     - Move all 6 servos safely (e.g. /move 90 118 28 48 90 35 800)
+  /wave | /nod | /shake   - Friendly wave, nod, or offer paw & shake hands
+  /inspect                - Lean forward & down (>90° pitch) to sniff/inspect object or hand
+  /hold | /drop           - Reach out & gently hold a given object, or gently release it
   /grip <open|close>      - Open or close gripper (servo 6)
   /rgb <off|red|green|blue|yellow> - Set expansion board RGB LED
   /action <0-20>          - Run pre-created action group (0 stops)
-  /scenario <name> [on|off] - Run onboard scenario (face_follow, color_track_red/green/blue/yellow, gesture_action, gesture_stack, snake, garbage, standard)
+  /scenario <name> [on|off] - Run onboard scenario (face_follow, color_track_*, gesture_*, snake, garbage, standard)
   /calibrate [1-6]        - Calibrate servo midpoint offset (omit ID for all)
   /estop | /torque on     - Emergency stop (disable torque) / re-enable torque
   /see                    - Grab a frame & run GPU YOLO11-pose + YuNet/SFace + object detection
@@ -36,7 +39,10 @@ HELP_TEXT = """🤖 DofbotAgent Multi-Agent Commands:
   /faces | /forget <name> - List or delete locally enrolled face identities
   /find [object|name]     - Smooth room search that immediately follows recognized faces, humans, or objects
   /track [name|stop]      - Start/stop damped, hysteresis-locked facial recognition tracking
-  /dog [on|stop]          - Sitting Dog Mode: looks around at humans & things with curious head-tilts
+  /dog [on|stop]          - Sitting Dog Mode: looks up/down around humans & things, shakes hands, inspects & holds objects
+  /voice [on|off]         - Toggle Agent Mode microphone (wake name: 'Dofbot') & speaker replies
+  /listen                 - Push-to-talk: listen for one spoken command right now
+  /say <text>             - Make Dofbot speak aloud via speaker
   <natural language>      - Ask in plain English (planned via Gemini -> local 16GB Ollama)"""
 
 
@@ -57,10 +63,42 @@ class DofbotCommandRouter:
             h = self.orchestrator.health_status()
             return (
                 f"{h['ticker_line']}\n"
+                f"  • Robot Name     : {h['robot_name'].title()}\n"
                 f"  • Vision Backend : {h['vision_backend']}\n"
+                f"  • Voice / TTS    : {'LISTENING' if h['voice_active'] else 'OFF'} (speaker={h['speaker_backend']})\n"
+                f"  • Holding Object : {h['held_object_label'] or 'None'}\n"
                 f"  • Video Stream   : {self.orchestrator.config.video_feed_url}\n"
                 f"  • Named Poses    : {', '.join(sorted(NAMED_POSES.keys()))}"
             )
+
+        if low in ("/voice", "/voice on", "voice on", "start voice", "listen to me"):
+            _ok, msg = self.orchestrator.start_voice_mode(on_command=self.execute_text)
+            return msg
+
+        if low in ("/voice off", "/voice stop", "voice off", "stop voice", "mute"):
+            return self.orchestrator.stop_voice_mode()
+
+        if low in ("/listen", "listen"):
+            from dofbotagent.infrastructure.voice_io import DofbotVoiceAssistant
+
+            va = self.orchestrator.voice_assistant or DofbotVoiceAssistant(
+                self.orchestrator.config,
+                on_command=self.execute_text,
+                speaker=self.orchestrator.speaker,
+            )
+            heard, reply = va.listen_once()
+            return f"🎤 Heard: \"{heard}\"\n{reply}" if heard else reply
+
+        if low.startswith("/say "):
+            phrase = raw.split(None, 1)[1].strip()
+            if not phrase:
+                return "Usage: `/say <text>`"
+            ok = self.orchestrator.speak(phrase, blocking=False)
+            return f"🔊 Dofbot says: \"{phrase}\"" if ok else f"🔇 No TTS speaker available ({self.orchestrator.speaker.backend})."
+
+        if low in ("what is your name", "who are you", "what's your name", "your name"):
+            name = self.orchestrator.config.robot_name.title()
+            return f"🤖 Hi! My name is {name}, your 6-DOF robot companion!"
 
         if low in ("/faces", "faces", "list faces"):
             names = self.orchestrator.recognizer.enrolled_names()

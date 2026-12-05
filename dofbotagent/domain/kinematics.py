@@ -78,7 +78,7 @@ class VisualServoPID:
         s4 = int(round(max(0.0, min(170.0, self.tilt_total_deg * 0.55))))
         return [
             int(round(max(10.0, min(170.0, self.pan_deg)))),
-            int(max(85, min(145, self.shoulder_deg))),
+            int(max(60, min(145, self.shoulder_deg))),
             s3,
             s4,
             self.wrist_roll_deg,
@@ -86,15 +86,15 @@ class VisualServoPID:
         ]
 
     def nudge(self, delta_pan: float = 0.0, delta_tilt: float = 0.0) -> list[int]:
-        """Manual relative pan/tilt nudge (used by GUI arrows / keyboard controls)."""
+        """Manual relative pan/tilt nudge (supports deep downward look past 90°)."""
         self.pan_deg = max(10.0, min(170.0, self.pan_deg + delta_pan))
         new_tilt = self.tilt_total_deg + delta_tilt
-        # When tilting higher than 140°, automatically lift shoulder slightly so arm looks up cleanly
-        if new_tilt > 140.0 and self.shoulder_deg > 100:
-            self.shoulder_deg = max(95, self.shoulder_deg - int((new_tilt - 140.0) * 0.35))
-        elif new_tilt < 70.0 and self.shoulder_deg < 130:
-            self.shoulder_deg = min(135, self.shoulder_deg + int((70.0 - new_tilt) * 0.25))
-        self.tilt_total_deg = max(10.0, min(260.0, new_tilt))
+        # Assist deep downward look by leaning shoulder S2 gently forward when s3+s4 gets low
+        if new_tilt < 45.0 and delta_tilt < 0 and self.shoulder_deg > 66:
+            self.shoulder_deg = max(66, self.shoulder_deg - int(max(3.0, abs(delta_tilt) * 0.45)))
+        elif new_tilt > 70.0 and delta_tilt > 0 and self.shoulder_deg < 118:
+            self.shoulder_deg = min(118, self.shoulder_deg + int(max(2.0, delta_tilt * 0.3)))
+        self.tilt_total_deg = max(0.0, min(260.0, new_tilt))
         self._pid_x = PIDState()
         self._pid_y = PIDState()
         return self.current_joints()

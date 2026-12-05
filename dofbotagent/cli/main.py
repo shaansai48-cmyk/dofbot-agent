@@ -15,12 +15,17 @@ from dofbotagent.config import DofbotConfig
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(description="Gemina Multi-Agent DOFBOT Robot Arm Manager")
+    p = argparse.ArgumentParser(description="Dofbot Multi-Agent Robot Arm Manager (Text + Voice Agent Mode)")
     p.add_argument("--host", default=None, help="DOFBOT IP address (default: DOFBOT_HOST or 192.168.50.76)")
     p.add_argument("--tcp-port", type=int, default=None, help="DOFBOT TCP control port (default: 6000)")
     p.add_argument("--video-port", type=int, default=None, help="DOFBOT Flask/MJPEG port (default: 6500)")
     p.add_argument("--dry-run", action="store_true", help="Use built-in 6-DOF simulator instead of live robot")
     p.add_argument("--no-llm", action="store_true", help="Disable LLM planner (deterministic commands only)")
+    p.add_argument("--name", default=None, help="Robot wake name (default: dofbot)")
+    p.add_argument("--voice", action="store_true", help="Enable Agent Mode microphone (wake name 'Dofbot') & speaker replies")
+    p.add_argument("--speak", action="store_true", help="Speak CLI replies aloud via speaker even when typing")
+    p.add_argument("--mic-source", choices=["local", "robot"], default=None, help="Mic source: 'local' laptop mic or 'robot' USB camera mic over SSH")
+    p.add_argument("--no-wake-word", action="store_true", help="Respond to all speech without requiring the wake name 'Dofbot'")
     p.add_argument("-c", "--command", default=None, help="Execute a single command and exit")
     return p
 
@@ -38,20 +43,42 @@ def main(argv: list[str] | None = None) -> int:
         cfg.dry_run = True
     if args.no_llm:
         cfg.enable_llm_planner = False
+    if args.name:
+        cfg.robot_name = args.name.strip().lower()
+    if args.mic_source:
+        cfg.voice_mic_source = args.mic_source
+    if args.no_wake_word:
+        cfg.voice_require_wake_word = False
+    if args.voice or args.speak:
+        cfg.voice_enabled = True
 
     orch = DofbotMultiAgentOrchestrator(config=cfg)
     router = DofbotCommandRouter(orch)
 
     try:
+        if not cfg.dry_run:
+            try:
+                orch.initialize_hardware()
+            except Exception as e:
+                print(f"[WARN] Hardware init failed: {e}")
+
         if args.command:
-            print(router.execute_text(args.command))
+            reply = router.execute_text(args.command)
+            print(reply)
+            if args.speak or args.voice:
+                orch.speak(reply, blocking=True)
             return 0
 
-        print("🤖 Gemina DofbotAgent Multi-Agent Console (type /help or /quit)")
+        print(f"🤖 {cfg.robot_name.title()} Multi-Agent Console (type /help, /voice on, /dog, /shake, or /quit)")
         print("  ", orch.health_status()["ticker_line"])
+
+        if args.voice:
+            ok, vmsg = orch.start_voice_mode(on_command=router.execute_text)
+            print(("  " if ok else "  [WARN] ") + vmsg)
+
         while True:
             try:
-                line = input("dofbot> ").strip()
+                line = input(f"{cfg.robot_name}> ").strip()
             except (EOFError, KeyboardInterrupt):
                 print()
                 break
@@ -59,7 +86,10 @@ def main(argv: list[str] | None = None) -> int:
                 continue
             if line.lower() in ("/quit", "/exit", "quit", "exit"):
                 break
-            print(router.execute_text(line))
+            reply = router.execute_text(line)
+            print(reply)
+            if args.speak:
+                orch.speak(reply, blocking=False)
     finally:
         orch.shutdown()
     return 0

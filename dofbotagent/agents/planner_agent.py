@@ -36,10 +36,10 @@ Hardware facts:
   - servo 4: wrist pitch (0..180)
   - servo 5: wrist roll (0..270, 90=level)
   - servo 6: gripper (30=open, 145=closed)
-- Named poses: home, center, look_front, look_up, look_down, track_ready, dog_sit, rest
+- Named poses: home, center, look_front, look_up, look_down, track_ready, dog_sit, dog_sniff_down, dog_paw, rest
 - RGB colors: off, red, green, blue, yellow
 - Built-in robot scenarios: standard, face_follow, color_track_red, color_track_green, color_track_blue, color_track_yellow, gesture_action, gesture_stack, snake, garbage
-- Gestures: WAVE, NOD, GRIP (grip_state='open'|'close')
+- Gestures & interactions: WAVE, NOD, SHAKE_HAND (offer paw & shake hands), INSPECT (lean forward & down to inspect object/hand), HOLD_OBJECT (reach, gently grasp & hold given object), DROP_OBJECT (gently release held object), GRIP (grip_state='open'|'close')
 - Safety: ESTOP (torque off), TORQUE_ON (torque restore)
 - Local vision modes on host laptop: TRACK_START (optional target_name), TRACK_STOP, SEARCH_START (optional target_name for person/object), SEARCH_STOP, DOG_START (sitting dog companion mode), DOG_STOP, ENROLL_FACE (target_name)
 - Always use duration_ms >= 400 for multi-joint moves and wait_after_ms between sequential steps.
@@ -363,7 +363,7 @@ class PlannerAgent:
                     steps=[MotionStep(action=ActionType.SEARCH_START, target_name=target)],
                 )
 
-        # Expressive gestures: wave, nod, grip
+        # Expressive gestures & dog interactions: wave, nod, shake hands, inspect, hold/drop, grip
         if low in ("/wave", "wave", "say hello", "greet", "wave hello"):
             return MotionPlan(
                 intent_summary="Friendly wave greeting",
@@ -373,6 +373,39 @@ class PlannerAgent:
             return MotionPlan(
                 intent_summary="Nod head/camera",
                 steps=[MotionStep(action=ActionType.NOD)],
+            )
+        if low in ("/shake", "shake", "shake hand", "shake hands", "give paw", "paw", "shake paw", "high five"):
+            return MotionPlan(
+                intent_summary="Offer paw and shake hands",
+                steps=[
+                    MotionStep(action=ActionType.RGB, rgb_color="green"),
+                    MotionStep(action=ActionType.SHAKE_HAND),
+                ],
+            )
+        if low in ("/inspect", "inspect", "inspect object", "inspect hand", "sniff", "sniff hand", "look closely", "check this"):
+            return MotionPlan(
+                intent_summary="Lean forward and down to inspect object or hand",
+                steps=[
+                    MotionStep(action=ActionType.RGB, rgb_color="yellow"),
+                    MotionStep(action=ActionType.INSPECT),
+                ],
+            )
+        if low in ("/hold", "hold", "hold this", "hold it", "take it", "take this", "grab this", "hold object"):
+            return MotionPlan(
+                intent_summary="Reach out, gently grasp, and hold object",
+                steps=[
+                    MotionStep(action=ActionType.RGB, rgb_color="yellow"),
+                    MotionStep(action=ActionType.HOLD_OBJECT),
+                    MotionStep(action=ActionType.RGB, rgb_color="green"),
+                ],
+            )
+        if low in ("/drop", "drop", "drop it", "let go", "give it back", "release object", "put it down"):
+            return MotionPlan(
+                intent_summary="Gently release held object",
+                steps=[
+                    MotionStep(action=ActionType.DROP_OBJECT),
+                    MotionStep(action=ActionType.RGB, rgb_color="blue"),
+                ],
             )
         if low in ("/grip open", "open gripper", "open claw", "release"):
             return MotionPlan(

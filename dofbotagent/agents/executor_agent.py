@@ -161,6 +161,73 @@ class ExecutorAgent:
                         time.sleep(0.28)
                     notes.append("Executed nod gesture.")
 
+                elif step.action == ActionType.SHAKE_HAND:
+                    pan = max(20, min(160, self.current_pose[0]))
+                    seq = [
+                        ([pan, 66, 52, 62, 90, 52], 650),
+                        ([pan, 62, 64, 72, 90, 74], 320),
+                        ([pan, 70, 44, 52, 90, 74], 320),
+                        ([pan, 62, 64, 72, 90, 74], 320),
+                        ([pan, 70, 44, 52, 90, 62], 320),
+                        ([pan, 118, 28, 48, 90, 35], 650),
+                    ]
+                    for angles, ms in seq:
+                        frame = encode_servo6(angles, ms)
+                        self.transport.send_frame(frame)
+                        sent.append(frame)
+                        self.current_pose = list(angles)
+                        time.sleep(ms / 1000.0 * 0.65)
+                    notes.append("Executed friendly paw handshake.")
+
+                elif step.action == ActionType.INSPECT:
+                    pan = max(20, min(160, self.current_pose[0]))
+                    grip = self.current_pose[5]
+                    # Lean forward & pitch steeply downward (< -60° below horizon) + curious head-tilt
+                    seq = [
+                        ([pan, 80, 14, 16, 90, grip], 650),
+                        ([pan, 80, 14, 16, 114, grip], 420),
+                        ([pan, 80, 14, 16, 68, grip], 480),
+                        ([pan, 108, 22, 34, 90, grip], 550),
+                    ]
+                    for angles, ms in seq:
+                        frame = encode_servo6(angles, ms)
+                        self.transport.send_frame(frame)
+                        sent.append(frame)
+                        self.current_pose = list(angles)
+                        time.sleep(ms / 1000.0 * 0.65)
+                    notes.append("Leaned in and inspected object/hand with curious head-tilt.")
+
+                elif step.action == ActionType.HOLD_OBJECT:
+                    pan = max(20, min(160, self.current_pose[0]))
+                    # Open wide -> reach forward & down -> gentle close -> proud upright hold
+                    seq = [
+                        ([pan, 74, 30, 36, 90, 22], 650),
+                        ([pan, 74, 30, 36, 90, 128], 550),
+                        ([pan, 112, 36, 54, 90, 128], 700),
+                    ]
+                    for angles, ms in seq:
+                        frame = encode_servo6(angles, ms)
+                        self.transport.send_frame(frame)
+                        sent.append(frame)
+                        self.current_pose = list(angles)
+                        time.sleep(ms / 1000.0 * 0.72)
+                    notes.append("Reached out, gently grasped object, and lifted into proud hold.")
+
+                elif step.action == ActionType.DROP_OBJECT:
+                    pan = max(20, min(160, self.current_pose[0]))
+                    seq = [
+                        ([pan, 78, 24, 30, 90, 128], 650),
+                        ([pan, 78, 24, 30, 90, 28], 450),
+                        ([pan, 118, 28, 48, 90, 35], 650),
+                    ]
+                    for angles, ms in seq:
+                        frame = encode_servo6(angles, ms)
+                        self.transport.send_frame(frame)
+                        sent.append(frame)
+                        self.current_pose = list(angles)
+                        time.sleep(ms / 1000.0 * 0.65)
+                    notes.append("Gently released held object and returned to sitting pose.")
+
                 elif step.action == ActionType.ACTION_GROUP and step.action_group_id is not None:
                     frame = encode_action_group(step.action_group_id)
                     self.transport.send_frame(frame)

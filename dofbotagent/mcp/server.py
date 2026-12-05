@@ -86,8 +86,13 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
             "properties": {
                 "name": {
                     "type": "string",
-                    "enum": ["home", "center", "look_front", "look_up", "look_down", "track_ready", "dog_sit", "rest", "wave", "nod", "grip_open", "grip_close"],
-                    "description": "Preset pose or gesture name",
+                    "enum": [
+                        "home", "center", "look_front", "look_up", "look_down",
+                        "track_ready", "dog_sit", "dog_sniff_down", "dog_paw", "rest",
+                        "wave", "nod", "shake", "inspect", "hold", "drop",
+                        "grip_open", "grip_close",
+                    ],
+                    "description": "Preset pose, dog posture, or interactive gesture name",
                 },
             },
             "required": ["name"],
@@ -158,17 +163,29 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     },
     {
         "name": "dofbot_dog_mode",
-        "description": "Control Sitting Dog Mode: makes the DOFBOT sit upright like a curious dog looking around at humans and things, with head-tilts and happy greetings.",
+        "description": "Control Sitting Dog Mode: makes Dofbot sit upright like a curious dog looking up & deeply down around humans and things, shaking hands, inspecting objects/hands, and holding given objects.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "action": {
                     "type": "string",
-                    "enum": ["start", "stop", "status"],
-                    "description": "Start, stop, or inspect Sitting Dog Mode",
+                    "enum": ["start", "stop", "status", "shake", "inspect", "hold", "drop"],
+                    "description": "Control Sitting Dog Mode or trigger paw handshake / inspect / hold / drop",
                 },
             },
             "required": ["action"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "dofbot_speak",
+        "description": "Make Dofbot speak aloud via the host TTS speaker (non-blocking by default).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "text": {"type": "string", "description": "Spoken message for Dofbot to say aloud"},
+            },
+            "required": ["text"],
             "additionalProperties": False,
         },
     },
@@ -354,7 +371,16 @@ class DofbotMCPServer:
                 return self.router.execute_text("/dog stop"), False
             if act == "status":
                 return json.dumps(self.orchestrator.dog_behavior.status_summary(), indent=2), False
+            if act in ("shake", "inspect", "hold", "drop"):
+                out = self.router.execute_text(f"/{act}")
+                return out, out.startswith(("❌", "🛑"))
             return f"Unknown dog_mode action: {act}", True
+
+        if name == "dofbot_speak":
+            phrase = str(args.get("text", "")).strip()
+            if not phrase:
+                return "Missing required parameter: text", True
+            return self.router.execute_text(f"/say {phrase}"), False
 
         if name == "dofbot_calculate_visual_motion":
             obs = VisualTargetObservation(

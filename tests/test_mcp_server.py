@@ -142,6 +142,29 @@ class TestMCPServerProtocol(unittest.TestCase):
         self.assertFalse(dog_stop["result"]["isError"])
         self.assertIn("stopped", dog_stop["result"]["content"][0]["text"])
 
+        # Shake hands, hold, drop, and speak MCP tools
+        for idx, act in enumerate(("shake", "inspect", "hold", "drop"), start=24):
+            r = self.server.handle_request(
+                {
+                    "jsonrpc": "2.0",
+                    "id": idx,
+                    "method": "tools/call",
+                    "params": {"name": "dofbot_dog_mode", "arguments": {"action": act}},
+                }
+            )
+            self.assertFalse(r["result"]["isError"], f"dog_mode action={act} failed: {r}")
+
+        self.server.orchestrator.speaker.backend = "none"
+        sp = self.server.handle_request(
+            {
+                "jsonrpc": "2.0",
+                "id": 30,
+                "method": "tools/call",
+                "params": {"name": "dofbot_speak", "arguments": {"text": "Hi, I am Dofbot!"}},
+            }
+        )
+        self.assertFalse(sp["result"]["isError"])
+
     def test_stdio_subprocess_roundtrip(self):
         """Spawn the actual MCP stdio server subprocess and verify clean JSON-RPC over stdout."""
         env = dict(os.environ)

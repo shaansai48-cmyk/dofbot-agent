@@ -20,13 +20,14 @@ import numpy as np
 os.environ["DOFBOT_DISABLE_TRACE_FILE"] = "1"
 os.environ["DOFBOT_QUIET_TRACE"] = "1"
 
-from dofbotagent.agents.dog_behavior import DogBehaviorEngine, DogMood
+from dofbotagent.agents.dog_behavior import DOG_GLANCE_SPOTS, DogBehaviorEngine, DogMood
 from dofbotagent.agents.orchestrator import DofbotMultiAgentOrchestrator
 from dofbotagent.config import DofbotConfig
 from dofbotagent.domain.kinematics import VisualServoPID
 from dofbotagent.domain.models import (
     ActionType,
     FaceDetection,
+    HumanDetection,
     MotionPlan,
     MotionStep,
     ObjectDetection,
@@ -49,6 +50,12 @@ from dofbotagent.domain.visual_engine import (
 from dofbotagent.infrastructure.camera_stream import RobotCameraStream
 from dofbotagent.infrastructure.face_recognizer import LocalFaceRecognizer
 from dofbotagent.infrastructure.robot_client import SimulatedDofbotClient
+from dofbotagent.infrastructure.voice_io import (
+    DofbotSpeaker,
+    DofbotVoiceAssistant,
+    clean_text_for_speech,
+    extract_wake_command,
+)
 from dofbotagent.plugin import create_dofbot_agent
 
 
@@ -377,7 +384,11 @@ class TestDogModeBehavior(unittest.TestCase):
             v_init = orch.safety.review(init_plan, current_pose=sim.pose, estop_active=False)
             self.assertEqual(v_init.status, "APPROVED")
             orch.executor.execute(v_init)
-            self.assertEqual(sim.pose, [90, 112, 42, 62, 90, 35])
+            self.assertEqual(sim.pose, [90, 118, 28, 48, 90, 35])
+
+            # Verify Dog Mode glance spots include deep downward sniff (>90° from vertical, pitch < -50°)
+            min_pitch = min((s2 + s3 + s4 - 180) for _, s2, s3, s4, _, _, _ in DOG_GLANCE_SPOTS)
+            self.assertLessEqual(min_pitch, -50)
 
             # 1. Empty room after dwell -> organic sitting-dog room glance
             t += 5.0
@@ -454,6 +465,125 @@ class TestDogModeBehavior(unittest.TestCase):
             self.assertEqual(dog.mood, DogMood.SITTING_SCAN)
         finally:
             orch.shutdown()
+
+    def test_deep_downward_range_handshake_inspect_and_hold_object(self):
+        cfg = DofbotConfig(dry_run=True, enable_llm_planner=False, use_gpu=False, voice_tts_backend="none")
+        sim = SimulatedDofbotClient(initial_pose=[90, 118, 28, 48, 90, 35])
+        orch = DofbotMultiAgentOrchestrator(config=cfg, transport=sim)
+        try:
+            # 1. DynamicVisualController tracks deep downward (>90° from vertical, pitch < -35° below horizon)
+            ctrl = DynamicVisualController(cfg)
+            ctrl.sync_pose([90, 118, 28, 48, 90, 35])
+            t = 10.0
+            for _ in range(12):
+                ctrl.compute(
+                    VisualTargetObservation(kind="object", label="ball", cx=320.0, cy=455.0, w=60, h=60),
+                    now=t,
+                )
+                t += 1.2
+            j = ctrl.current_joints()
+            pitch_from_horizon = j[1] + j[2] + j[3] - 180
+            self.assertLess(pitch_from_horizon, -35)
+            self.assertLess(j[1], 95)
+
+            # 2. Outstretched hand in Dog Mode -> automatic paw handshake!
+            dog = DogBehaviorEngine(cfg, orch.visual_engine, seed=7)
+            t = 500.0
+            orch.executor.execute(orch.safety.review(dog.reset(now=t), current_pose=sim.pose, estop_active=False))
+            t += 2.0
+            hum_hand = HumanDetection(
+                x=180, y=60, w=280, h=400, head_cx=320.0, head_cy=120.0,
+                confidence=0.92, hand_extended=True, hand_cx=310.0, hand_cy=360.0,
+            )
+            hand_vs = VisionState(
+                stream_connected=True, frame_width=640, frame_height=480,
+                humans=[hum_hand], target_human=hum_hand, active_target_kind="human",
+            )
+            hs_plan = dog.tick(hand_vs, current_pose=sim.pose, now=t)
+            self.assertIsNotNone(hs_plan)
+            self.assertEqual(dog.mood, DogMood.SHAKE_HAND)
+            v_hs = orch.safety.review(hs_plan, current_pose=sim.pose, estop_active=False)
+            self.assertNotEqual(v_hs.status, "VETOED")
+            self.assertTrue(orch.executor.execute(v_hs).success)
+
+            # 3. Presented close object -> first leans down to inspect, then gently grasps & holds it!
+            t += 4.0
+            close_cup = ObjectDetection(
+                x=220, y=180, w=200, h=190, cx=320.0, cy=275.0,
+                confidence=0.90, label="cup", class_id=41, source="yolo",
+            )
+            cup_vs = VisionState(
+                stream_connected=True, frame_width=640, frame_height=480,
+                objects=[close_cup], target_object=close_cup, active_target_kind="object",
+            )
+            insp_plan = dog.tick(cup_vs, current_pose=sim.pose, now=t)
+            self.assertIsNotNone(insp_plan)
+            self.assertEqual(dog.mood, DogMood.INSPECT_HAND)
+            orch.executor.execute(orch.safety.review(insp_plan, current_pose=sim.pose, estop_active=False))
+            # Verify inspect posture goes steeply downward past horizontal
+            self.assertLess(sim.pose[1] + sim.pose[2] + sim.pose[3] - 180, -40)
+
+            t += 1.6
+            hold_plan = dog.tick(cup_vs, current_pose=sim.pose, now=t)
+            self.assertIsNotNone(hold_plan)
+            self.assertEqual(dog.mood, DogMood.HOLDING_OBJECT)
+            self.assertTrue(dog.holding_object)
+            self.assertEqual(dog.held_object_label, "cup")
+            v_hold = orch.safety.review(hold_plan, current_pose=sim.pose, estop_active=False)
+            self.assertNotEqual(v_hold.status, "VETOED")
+            orch.executor.execute(v_hold)
+            self.assertEqual(sim.pose[5], 128)  # Gripper gently closed holding cup
+
+            # Subsequent empty-room glance MUST keep gripper closed (s6 == 128) so cup isn't dropped!
+            t += 6.0
+            empty_vs = VisionState(stream_connected=True, frame_width=640, frame_height=480)
+            gl_plan = dog.tick(empty_vs, current_pose=sim.pose, now=t)
+            self.assertIsNotNone(gl_plan)
+            orch.executor.execute(orch.safety.review(gl_plan, current_pose=sim.pose, estop_active=False))
+            self.assertEqual(sim.pose[5], 128)
+
+            # Direct /drop releases held object cleanly
+            res_drop = orch.execute_text("/drop")
+            self.assertTrue(res_drop.success)
+            self.assertFalse(orch.dog_behavior.holding_object)
+        finally:
+            orch.shutdown()
+
+
+class TestDofbotVoiceAssistant(unittest.TestCase):
+    def test_wake_word_dofbot_variants_and_followup_window(self):
+        self.assertEqual(extract_wake_command("Hey Dofbot, shake hands"), (True, "shake hands"))
+        self.assertEqual(extract_wake_command("dof bot go into dog mode"), (True, "go into dog mode"))
+        self.assertEqual(extract_wake_command("Doffbot! hold this"), (True, "hold this"))
+        self.assertEqual(extract_wake_command("Hey Dofbot"), (True, ""))
+        self.assertEqual(extract_wake_command("just talking in the room"), (False, ""))
+        self.assertEqual(extract_wake_command("emergency stop"), (True, "/estop"))
+
+        cleaned = clean_text_for_speech("✅ Joints -> [90, 118, 28, 48, 90, 35] (650ms). Shake done!")
+        self.assertNotIn("[90,", cleaned)
+        self.assertIn("Shake done!", cleaned)
+
+        cfg = DofbotConfig(dry_run=True, enable_llm_planner=False, use_gpu=False, voice_tts_backend="none")
+        executed: list[str] = []
+        va = DofbotVoiceAssistant(
+            cfg,
+            on_command=lambda cmd: (executed.append(cmd) or f"OK:{cmd}"),
+            on_log=lambda _m: None,
+            speaker=DofbotSpeaker(cfg),
+        )
+        # Unrelated speech ignored
+        self.assertIsNone(va.handle_transcript("nice weather today", now=10.0))
+        self.assertEqual(executed, [])
+
+        # Wake word opens 8s active window
+        ack = va.handle_transcript("Hey Dofbot", now=12.0)
+        self.assertIsNotNone(ack)
+        self.assertIn("Dofbot", ack)
+
+        # Follow-up within 8s executes without repeating wake word!
+        rep = va.handle_transcript("shake hands", now=15.0)
+        self.assertEqual(rep, "OK:shake hands")
+        self.assertEqual(executed, ["shake hands"])
 
 
 class TestStandalonePlugin(unittest.TestCase):

@@ -226,7 +226,7 @@ class DynamicVisualController:
         s4 = int(round(max(0.0, min(170.0, self.tilt_total_deg * 0.55))))
         return [
             int(round(max(10.0, min(170.0, self.pan_deg)))),
-            int(max(85, min(145, self.shoulder_deg))),
+            int(max(60, min(145, self.shoulder_deg))),
             s3,
             s4,
             int(max(0, min(270, self.wrist_roll_deg))),
@@ -394,14 +394,19 @@ class DynamicVisualController:
             if abs(delta_tilt) < 1.5:
                 delta_tilt = 0.0
 
-        # 7. Project onto 6-DOF joint state (with shoulder-assist for high upward gaze)
+        # 7. Project onto 6-DOF joint state (full vertical range: +70° up to -65° down below horizon!)
+        # Camera pitch from horizon ≈ (s2 + s3 + s4 - 180):
+        # - Looking deeply DOWN: allow s3+s4 all the way to 0° and lean shoulder S2 gently forward (down to 66°)
+        # - Looking UP: allow s3+s4 up to 260° and bring shoulder S2 back toward upright (105..125°)
         new_pan = max(10.0, min(170.0, self.pan_deg + delta_pan))
-        new_tilt = max(10.0, min(260.0, self.tilt_total_deg + delta_tilt))
+        new_tilt = max(0.0, min(260.0, self.tilt_total_deg + delta_tilt))
         new_shoulder = self.shoulder_deg
-        if new_tilt > 140.0 and delta_tilt > 0 and new_shoulder > 95:
-            new_shoulder = max(95, new_shoulder - 2)
-        elif new_tilt < 65.0 and delta_tilt < 0 and new_shoulder < 130:
-            new_shoulder = min(130, new_shoulder + 2)
+        if new_tilt < 45.0 and delta_tilt < 0 and new_shoulder > 66:
+            new_shoulder = max(66, new_shoulder - max(2, int(abs(delta_tilt) * 0.45)))
+        elif new_tilt > 110.0 and delta_tilt > 0 and new_shoulder < 118:
+            new_shoulder = min(118, new_shoulder + 2)
+        elif 45.0 <= new_tilt <= 110.0 and new_shoulder < 105 and delta_tilt > 0:
+            new_shoulder = min(115, new_shoulder + 3)
 
         actual_pan_delta = new_pan - self.pan_deg
         actual_tilt_delta = new_tilt - self.tilt_total_deg
@@ -420,7 +425,7 @@ class DynamicVisualController:
         s4 = int(round(max(0.0, min(170.0, new_tilt * 0.55))))
         joints = [
             int(round(new_pan)),
-            int(max(85, min(145, new_shoulder))),
+            int(max(60, min(145, new_shoulder))),
             s3,
             s4,
             int(max(0, min(270, self.wrist_roll_deg))),

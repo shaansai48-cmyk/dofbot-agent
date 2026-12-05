@@ -6,9 +6,14 @@ from dofbotagent.domain.visual_engine import (
     VisualMotionCalculation,
     VisualTargetObservation,
 )
+from dofbotagent.infrastructure.voice_io import (
+    DofbotSpeaker,
+    DofbotVoiceAssistant,
+    extract_wake_command,
+)
 from dofbotagent.plugin import DofbotAgentPlugin, create_dofbot_agent
 
-__version__ = "1.1.0"
+__version__ = "1.2.0"
 __all__ = [
     "DofbotConfig",
     "DofbotAgentPlugin",
@@ -18,5 +23,8 @@ __all__ = [
     "VisualMotionCalculation",
     "DogBehaviorEngine",
     "DogMood",
+    "DofbotSpeaker",
+    "DofbotVoiceAssistant",
+    "extract_wake_command",
     "__version__",
 ]

@@ -42,7 +42,8 @@ flowchart LR
   - **Local Ollama VLM (`qwen3.5:4b`):** Live scene understanding (`/describe`, `/vlm <question>`) completely offline on your local GPU.
 - **Dynamic Visual Calculation API (`DynamicVisualController`):** Eliminates tracking jitter/oscillation via adaptive EMA smoothing, per-axis hysteresis lock (enter `<= 32 px`, stay locked until `>= 60 px`), optical FOV-to-angle mapping (`58°×44°`), bounding-box distance-adaptive damping, and move-settle latency compensation. Also exposed as the `dofbot_calculate_visual_motion` MCP tool.
 - **Smooth Search & Follow-on-Find:** Gentle serpentine multi-elevation room search that immediately transitions onto recognized faces, humans, or objects (`/find` or `/find cup`) on the very next camera move.
-- **Sitting Dog Mode (`/dog`, `--dog`, `[DOG]` HUD button, `dofbot_dog_mode`):** Lifelike companion behavior where the DOFBOT sits upright like a dog, glances organically around the room at humans and things, performs inquisitive wrist-roll head-tilts (`S5 ±22°`) when inspecting objects or spotting someone, greets known faces with an excited wiggle + green LED, and settles into calm resting watch when quiet.
+- **Sitting Dog Mode (`/dog`, `--dog`, `[DOG]` HUD button, `dofbot_dog_mode`):** Lifelike companion behavior where **Dofbot** sits upright like a dog, looks across a full vertical range (up at standing humans down to `-62°` below horizontal to sniff the table/paws), performs inquisitive wrist-roll head-tilts (`S5 ±22°`), **shakes hands** (`/shake` or when you extend a hand), **inspects objects/hands** (`/inspect`), and **tries holding an object if given** (`/hold` / `/drop`, preserving grip across looks!).
+- **Agent Mode Voice (Mic + Speaker, Wake Name `"Dofbot"`):** Run `dofbot-agent --voice` (or `/voice on`) to talk directly to **Dofbot** using your microphone (local PipeWire/ALSA mic or robot USB camera mic via `--mic-source robot`), local `faster-whisper` STT primed with `"Dofbot"` vocabulary, and natural TTS speaker replies (`edge-tts` / `spd-say`).
 - **Interactive Vision HUD (`dofbot-vision`):** Real clickable on-screen `< > ^ v` arrow pad, `FIND`/`TRACK`/`ENROLL`/`WAVE`/`HOME`/`E-STOP`/`DOG` buttons, stability lock ring, Arrow/WASD steering, and optical click-to-look.
 - **Universal AI Harness Integration:** Native **MCP stdio server** (`dofbot-mcp`), **Antigravity plugin bundle**, **Kiro MCP & steering config**, **Claude/Cursor `.mcp.json`**, and **offline 6-DOF simulator (`--dry-run`)**.
 
@@ -78,8 +79,11 @@ cp .env.example .env
 
 ### 4. Run
 ```bash
-# Live camera + Sitting Dog Mode (looks around at humans & things with curious head-tilts)
-dofbot-vision --host 192.168.50.76 --dog
+# Voice-enabled Agent Mode (say "Hey Dofbot, shake hands", "Dofbot, dog mode", "Dofbot, hold this")
+dofbot-agent --host 192.168.50.76 --voice
+
+# Sitting Dog Mode with live HUD + optional voice ("Dofbot" listens & speaks!)
+dofbot-vision --host 192.168.50.76 --dog --voice
 
 # Live camera + smooth Find & Follow (humans, faces, or specific objects like --find-object cup)
 dofbot-vision --host 192.168.50.76 --find --greet
@@ -158,12 +162,13 @@ print(agent.handle_message("/see"))
 | `dofbot_status` | Read-only | Connection state, live 6-DOF pose, GPU vision backend, camera FPS, enrolled faces |
 | `dofbot_see` | Read-only | Grab live frame & run GPU YOLO11-pose + YuNet/SFace detection |
 | `dofbot_describe_scene` | Read-only | Ask local Ollama VLM (`qwen3.5:4b`) to describe or answer questions about the live view |
-| `dofbot_pose` | Actuation | Move to named pose (`home`, `look_front`, `look_up`, `look_down`, `track_ready`, `dog_sit`, `rest`) or gesture (`wave`, `nod`, `grip_open`, `grip_close`) |
+| `dofbot_pose` | Actuation | Move to named pose (`home`, `look_front`, `look_up`, `look_down`, `track_ready`, `dog_sit`, `dog_sniff_down`, `dog_paw`, `rest`) or gesture (`wave`, `nod`, `shake`, `inspect`, `hold`, `drop`, `grip_open`, `grip_close`) |
 | `dofbot_move_servo` | Actuation | Move a single servo (`1..6`) with L3 safety clamping |
 | `dofbot_move_joints` | Actuation | Move all 6 servos synchronously `[s1..s6]` with anti-slam duration check |
 | `dofbot_rgb` | Actuation | Set expansion board RGB LED (`off`, `red`, `green`, `blue`, `yellow`) |
 | `dofbot_face_manage` | Mixed | `list`, `enroll`, `forget`, `track`, `find_human`, `find_object`, `stop` |
-| `dofbot_dog_mode` | Actuation | `start`, `stop`, or `status` for Sitting Dog Mode |
+| `dofbot_dog_mode` | Actuation | `start`, `stop`, `status`, `shake`, `inspect`, `hold`, or `drop` for Sitting Dog Mode |
+| `dofbot_speak` | Audio | Speak a reply aloud through Dofbot's TTS speaker |
 | `dofbot_calculate_visual_motion` | Read-only / Mixed | Dynamic Visual Calculation API: computes FOV error, distance-adaptive gain, lock state & joints from bbox data (optional `apply=true`) |
 | `dofbot_command` | Mixed | Run any slash command or natural-language instruction |
 | `dofbot_estop` | Safety | Immediately stop tracking & disable hardware servo torque (`$090300c#`) |

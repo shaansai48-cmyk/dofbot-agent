@@ -38,6 +38,7 @@ from dofbotagent.infrastructure.robot_client import (
     SimulatedDofbotClient,
     YahboomTCPClient,
 )
+from dofbotagent.infrastructure.voice_io import DofbotSpeaker, DofbotVoiceAssistant
 
 
 class DofbotMultiAgentOrchestrator:
@@ -69,9 +70,11 @@ class DofbotMultiAgentOrchestrator:
         self.safety = SafetyAgent(self.config)
         self.executor = ExecutorAgent(self.transport)
 
-        # Dynamic visual calculation engine & Sitting Dog companion behavior engine
+        # Dynamic visual calculation engine, Sitting Dog behavior engine, & Voice I/O
         self.visual_engine: DynamicVisualController = self.planner.visual_engine
         self.dog_behavior = DogBehaviorEngine(self.config, self.visual_engine)
+        self.speaker = DofbotSpeaker(self.config)
+        self.voice_assistant: DofbotVoiceAssistant | None = None
 
         # Closed-loop local facial recognition tracking, find-object, & Dog Mode state
         self._track_stop = threading.Event()
@@ -277,6 +280,17 @@ class DofbotMultiAgentOrchestrator:
             tracer=tracer,
         )
         result = self.executor.execute(verdict, tracer=tracer)
+        if result.success:
+            if any(s.action == ActionType.HOLD_OBJECT for s in plan.steps):
+                self.dog_behavior.mark_holding("object")
+            elif any(
+                s.action == ActionType.DROP_OBJECT
+                or (s.action == ActionType.GRIP and s.grip_state == "open")
+                for s in plan.steps
+            ):
+                self.dog_behavior.mark_released()
+            if result.current_pose:
+                self.planner.sync_tracking_pose(result.current_pose, clear_filter=False)
         if own_tracer:
             tracer.complete("COMPLETED" if result.success else "VETOED_OR_ERROR")
         return result
@@ -352,6 +366,9 @@ class DofbotMultiAgentOrchestrator:
         res = self.executor.execute(verdict, tracer=tracer)
         if res.success and res.current_pose:
             self.planner.pid.reset(res.current_pose)
+        cue = self.dog_behavior.consume_spoken_cue()
+        if cue and (self.config.voice_enabled or (self.voice_assistant is not None and self.voice_assistant.is_running)):
+            self.speaker.speak(cue, blocking=False)
         return vstate, res
 
     def tracking_tick(
@@ -625,7 +642,31 @@ class DofbotMultiAgentOrchestrator:
                 pass
             self._track_stop.wait(self.config.track_interval_s)
 
+    def speak(self, text: str, *, blocking: bool = False) -> bool:
+        """Speak text aloud via Dofbot's speaker (TTS)."""
+        return self.speaker.speak(text, blocking=blocking)
+
+    def start_voice_mode(self, *, on_command, on_log=None) -> tuple[bool, str]:
+        """Start continuous mic listening (wake name: 'Dofbot') + spoken replies."""
+        if self.voice_assistant is None:
+            self.voice_assistant = DofbotVoiceAssistant(
+                self.config,
+                on_command=on_command,
+                on_log=on_log,
+                speaker=self.speaker,
+            )
+        self.config.voice_enabled = True
+        return self.voice_assistant.start()
+
+    def stop_voice_mode(self) -> str:
+        self.config.voice_enabled = False
+        if self.voice_assistant is None:
+            return "Voice mode was already off."
+        return self.voice_assistant.stop()
+
     def shutdown(self) -> None:
+        if self.voice_assistant is not None:
+            self.voice_assistant.stop()
         self.stop_tracking()
         self.camera.stop()
         self.transport.close()
@@ -642,13 +683,15 @@ class DofbotMultiAgentOrchestrator:
             behavior_str = f"Track=ON({self.find_object_label or self.tracking_target_name or 'any'})"
         else:
             behavior_str = "Track=OFF"
+        voice_on = bool(self.voice_assistant is not None and self.voice_assistant.is_running)
         ticker = (
-            f"{light} | DOFBOT({mode}) | Pose={self.executor.current_pose} | "
-            f"{behavior_str} | "
+            f"{light} | {self.config.robot_name.upper()}({mode}) | Pose={self.executor.current_pose} | "
+            f"{behavior_str} | Voice={'ON' if voice_on else 'OFF'} | "
             f"Cam={'LIVE ' + str(self.camera.fps) + 'fps' if cam_ok else 'IDLE'} | "
             f"Faces={self.recognizer.enrolled_names()}"
         )
         return {
+            "robot_name": self.config.robot_name,
             "status": light,
             "robot_connected": robot_ok,
             "camera_connected": cam_ok,
@@ -656,6 +699,10 @@ class DofbotMultiAgentOrchestrator:
             "tracking_active": self.tracking_active,
             "dog_active": self.dog_active,
             "dog_mood": self.dog_behavior.mood.value if self.dog_active else "idle",
+            "holding_object": self.dog_behavior.holding_object,
+            "held_object_label": self.dog_behavior.held_object_label or None,
+            "voice_active": voice_on,
+            "speaker_backend": self.speaker.backend,
             "visual_locked": bool(self.planner.last_visual_calc and self.planner.last_visual_calc.is_locked),
             "pose": list(self.executor.current_pose),
             "enrolled_faces": self.recognizer.enrolled_names(),

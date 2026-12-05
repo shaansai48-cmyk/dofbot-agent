@@ -27,6 +27,7 @@ import time
 import cv2
 
 from dofbotagent.agents.orchestrator import DofbotMultiAgentOrchestrator
+from dofbotagent.application.command_router import DofbotCommandRouter
 from dofbotagent.config import DofbotConfig
 from dofbotagent.infrastructure.camera_stream import RobotCameraStream
 from dofbotagent.infrastructure.face_recognizer import LocalFaceRecognizer
@@ -50,6 +51,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--find", "--search", dest="find", action="store_true", help="Start smooth room sweep that follows recognized faces, humans, or objects")
     p.add_argument("--find-object", default=None, help="Search for and smoothly follow a specific object label (e.g. 'cup', 'bottle', 'cell phone')")
     p.add_argument("--dog", action="store_true", help="Start sitting Dog Mode (looks around at humans & things with curious head-tilts)")
+    p.add_argument("--voice", action="store_true", help="Enable mic listening (wake name 'Dofbot') & spoken speaker replies")
+    p.add_argument("--mic-source", choices=["local", "robot"], default=None, help="Mic source: 'local' or 'robot'")
+    p.add_argument("--no-wake-word", action="store_true", help="Listen without requiring wake name 'Dofbot'")
     p.add_argument("--no-search", action="store_true", help="Disable auto search sweep when --track has no face in view")
     p.add_argument("--target", default=None, help="Track only a specific enrolled person name (e.g. 'owner')")
     p.add_argument("--greet", action="store_true", help="Trigger green RGB + nod when a known face is recognized")
@@ -69,6 +73,12 @@ def main(argv: list[str] | None = None) -> int:
         cfg.tcp_port = args.tcp_port
     if args.dry_run:
         cfg.dry_run = True
+    if args.mic_source:
+        cfg.voice_mic_source = args.mic_source
+    if args.no_wake_word:
+        cfg.voice_require_wake_word = False
+    if args.voice:
+        cfg.voice_enabled = True
     cfg.enable_llm_planner = False
 
     source: str | int = cfg.video_feed_url
@@ -77,6 +87,7 @@ def main(argv: list[str] | None = None) -> int:
 
     camera = RobotCameraStream(source=source, connect_timeout_s=cfg.connect_timeout_s)
     orch = DofbotMultiAgentOrchestrator(config=cfg, camera=camera)
+    router = DofbotCommandRouter(orch)
     orch.tracking_target_name = args.target.lower() if args.target else None
     orch.find_object_label = args.find_object.lower() if args.find_object else None
     orch.greet_on_recognize = args.greet
@@ -89,7 +100,7 @@ def main(argv: list[str] | None = None) -> int:
     print(f"📷 Connecting to camera stream: {source}")
     print(f"🧠 Local Vision: {orch.recognizer.backend_name} | Enrolled: {orch.recognizer.enrolled_names()}")
     print(f"🤖 Robot control: {'SIMULATOR (dry-run)' if cfg.dry_run else f'{cfg.host}:{cfg.tcp_port}'}")
-    print("🎮 Controls: Click [< > ^ v] or Arrow keys / WASD | [f] Find | [t] Track | [g] Dog Mode | [e] Enroll | [v] Wave | [h] Home | [Space] E-Stop | [q] Quit")
+    print("🎮 Controls: Arrows/WASD | [f] Find [t] Track [g] Dog [p] Shake Paw [x] Inspect [o] Hold/Drop [m] Voice [v] Wave [h] Home [Space] E-Stop [q] Quit")
 
     camera.start()
 
@@ -98,6 +109,10 @@ def main(argv: list[str] | None = None) -> int:
         print("🔧", orch.initialize_hardware())
     except Exception as e:
         print(f"[WARN] Hardware init failed: {e}")
+
+    if args.voice:
+        _ok, vmsg = orch.start_voice_mode(on_command=router.execute_text)
+        print("🎙️", vmsg)
 
     # Start in requested posture
     if args.dog:
@@ -314,6 +329,19 @@ def main(argv: list[str] | None = None) -> int:
                 _do_action("track")
             elif low_key == ord("g"):
                 _do_action("dog")
+            elif low_key == ord("p"):
+                print(orch.execute_text("/shake").message)
+            elif low_key == ord("x"):
+                print(orch.execute_text("/inspect").message)
+            elif low_key == ord("o"):
+                cmd = "/drop" if orch.dog_behavior.holding_object else "/hold"
+                print(orch.execute_text(cmd).message)
+            elif low_key == ord("m"):
+                if orch.voice_assistant is not None and orch.voice_assistant.is_running:
+                    print(orch.stop_voice_mode())
+                else:
+                    _ok, vmsg = orch.start_voice_mode(on_command=router.execute_text)
+                    print(vmsg)
             elif low_key == ord("e"):
                 _do_action("enroll", current_frame=frame)
             elif low_key == ord("v"):
