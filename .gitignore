@@ -1,0 +1,33 @@
+# Byte-compiled / Python caches
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+build/
+dist/
+.pytest_cache/
+.ruff_cache/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Secrets & local runtime data
+.env
+*.tmp.json
+data/pipeline_trace.jsonl
+data/faces/*.jpg
+data/faces/embeddings.json
+
+# Large downloaded ML weights (fetch with `dofbot-download-models --with-yolo`)
+data/models/*.onnx
+data/models/*.pt
+*.onnx
+*.pt
+
+# IDE / OS artifacts
+.DS_Store
+.vscode/
+.idea/

@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "dofbot-agent": {
+      "command": "dofbot-mcp",
+      "args": ["--no-llm"],
+      "env": {
+        "DOFBOT_HOST": "192.168.50.76",
+        "DOFBOT_DRY_RUN": "false"
+      }
+    }
+  }
+}
