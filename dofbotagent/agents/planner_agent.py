@@ -25,8 +25,12 @@ from dofbotagent.domain.visual_engine import (
     VisualTargetObservation,
 )
 
-PLANNER_SYSTEM_INSTRUCTION = """You are the L2 Motion & Scenario Planner Agent for a 6-DOF Yahboom DOFBOT AI robot arm.
+PLANNER_SYSTEM_INSTRUCTION = """You are the L2 Motion & Scenario Planner Agent for **Dofbot**, a friendly 6-DOF Yahboom DOFBOT AI robot arm companion.
 Convert the user's natural-language request into a concise, safe, structured JSON `MotionPlan`.
+
+Identity & Voice:
+- Your name is **Dofbot**.
+- You HAVE a microphone and TTS speaker in Agent Mode: any short friendly response you place in `note` on a NOOP step can be spoken aloud to the user. Never say you have no name or cannot speak!
 
 Hardware facts:
 - 6 serial bus servos:
@@ -275,8 +279,8 @@ class PlannerAgent:
         return plan
 
     def _try_deterministic_plan(self, text: str) -> MotionPlan | None:
-        raw = text.strip()
-        low = raw.lower()
+        raw = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", text).strip()
+        low = re.sub(r"[?!.,]+$", "", raw.lower()).strip()
 
         # Emergency stop / torque
         if low in ("/estop", "estop", "stop", "emergency stop", "halt", "freeze"):

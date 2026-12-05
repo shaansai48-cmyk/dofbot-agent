@@ -9,6 +9,11 @@ Usage:
 import argparse
 import sys
 
+try:
+    import readline  # noqa: F401 - enables arrow-key history & prevents raw ESC sequences in input()
+except ImportError:
+    pass
+
 from dofbotagent.agents.orchestrator import DofbotMultiAgentOrchestrator
 from dofbotagent.application.command_router import DofbotCommandRouter
 from dofbotagent.config import DofbotConfig
@@ -88,7 +93,8 @@ def main(argv: list[str] | None = None) -> int:
                 break
             reply = router.execute_text(line)
             print(reply)
-            if args.speak:
+            # Speak typed replies whenever --speak or /voice on is active (unless /say already spoke it)
+            if (args.speak or orch.config.voice_enabled) and not line.lower().startswith(("/say ", "say ", "/voice")):
                 orch.speak(reply, blocking=False)
     finally:
         orch.shutdown()

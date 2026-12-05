@@ -390,6 +390,7 @@ class LocalFaceRecognizer:
             hand_extended = False
             hand_cx: float | None = None
             hand_cy: float | None = None
+            hand_scale: float = 0.0
 
             if kpts_all is not None and i < len(kpts_all):
                 kp = kpts_all[i]  # (17, 3) -> x, y, conf
@@ -414,23 +415,41 @@ class LocalFaceRecognizer:
                         if kp[wrist_idx, 1] < kp[sh_idx, 1] - max(20.0, bh * 0.08):
                             is_waving = True
 
-                # Outstretched hand detection (for Dog Mode inspect-hand & shake-hands):
-                # Wrist visible below shoulder level and extended toward center/lower camera view
+                # Outstretched hand detection (works both at full-body range AND close-up without shoulders!):
                 if not is_waving:
+                    best_hand: tuple[float, float, float, float] | None = None  # (score, wx, wy, scale)
                     for wrist_idx, elbow_idx, sh_idx in ((9, 7, 5), (10, 8, 6)):
-                        if kp[wrist_idx, 2] >= 0.48 and kp[sh_idx, 2] >= 0.35:
-                            wx, wy = float(kp[wrist_idx, 0]), float(kp[wrist_idx, 1])
+                        w_conf = float(kp[wrist_idx, 2])
+                        if w_conf < 0.40:
+                            continue
+                        wx, wy = float(kp[wrist_idx, 0]), float(kp[wrist_idx, 1])
+                        in_frame_zone = (w * 0.08 <= wx <= w * 0.92) and (h * 0.22 <= wy <= h * 0.96)
+                        if not in_frame_zone:
+                            continue
+                        sh_vis = float(kp[sh_idx, 2]) >= 0.35
+                        el_vis = float(kp[elbow_idx, 2]) >= 0.35
+                        if sh_vis:
                             sy = float(kp[sh_idx, 1])
-                            in_offer_zone = (wy >= sy + 8.0) and (wy >= h * 0.42) and (w * 0.15 <= wx <= w * 0.85)
-                            arm_out = (
-                                kp[elbow_idx, 2] >= 0.35
-                                and abs(wx - float(kp[sh_idx, 0])) >= max(24.0, bw * 0.18)
-                            ) or (wy >= h * 0.62)
-                            if in_offer_zone and arm_out:
-                                hand_extended = True
-                                hand_cx = round(wx, 1)
-                                hand_cy = round(wy, 1)
-                                break
+                            if wy < sy - 12.0:
+                                continue  # raised hand, not offered low/forward
+                        # Estimate closeness scale from forearm length or bbox area
+                        if el_vis:
+                            forearm_px = float(
+                                np.hypot(wx - float(kp[elbow_idx, 0]), wy - float(kp[elbow_idx, 1]))
+                            )
+                            scale = min(1.0, forearm_px / float(max(1, h)) * 1.8)
+                        else:
+                            scale = min(1.0, (bw * bh) / float(max(1, w * h)) * 1.4)
+                        # Prefer wrists closer to center & lower half of camera view
+                        center_bonus = 1.0 - min(1.0, abs(wx - w / 2.0) / (w * 0.6))
+                        score = w_conf * (0.6 + 0.4 * center_bonus)
+                        if best_hand is None or score > best_hand[0]:
+                            best_hand = (score, wx, wy, scale)
+                    if best_hand is not None:
+                        hand_extended = True
+                        hand_cx = round(best_hand[1], 1)
+                        hand_cy = round(best_hand[2], 1)
+                        hand_scale = round(best_hand[3], 3)
 
             humans.append(
                 HumanDetection(
@@ -446,6 +465,7 @@ class LocalFaceRecognizer:
                     hand_extended=hand_extended,
                     hand_cx=hand_cx,
                     hand_cy=hand_cy,
+                    hand_scale=hand_scale,
                 )
             )
         humans.sort(key=lambda d: d.w * d.h, reverse=True)
@@ -730,10 +750,10 @@ class LocalFaceRecognizer:
                 and obj.y == target_object.y
                 and obj.label == target_object.label
             )
-            obj_color = (0, 200, 255) if obj.source == "motion" else (255, 190, 40)
-            thick = 2 if is_obj_target else 1
+            obj_color = (0, 255, 160) if obj.is_held_by_hand else ((0, 200, 255) if obj.source == "motion" else (255, 190, 40))
+            thick = 2 if (is_obj_target or obj.is_held_by_hand) else 1
             cv2.rectangle(vis, (obj.x, obj.y), (obj.x + obj.w, obj.y + obj.h), obj_color, thick)
-            prefix = "[FOLLOW] " if is_obj_target else ""
+            prefix = "[IN-HAND] " if obj.is_held_by_hand else ("[FOLLOW] " if is_obj_target else "")
             cv2.putText(
                 vis,
                 f"{prefix}{obj.label} ({obj.confidence:.2f})",

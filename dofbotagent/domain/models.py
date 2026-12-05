@@ -135,6 +135,7 @@ class HumanDetection(BaseModel):
     hand_extended: bool = False
     hand_cx: float | None = None
     hand_cy: float | None = None
+    hand_scale: float = 0.0
 
 
 class ObjectDetection(BaseModel):
@@ -149,6 +150,7 @@ class ObjectDetection(BaseModel):
     label: str
     class_id: int = -1
     source: Literal["yolo", "motion"] = "yolo"
+    is_held_by_hand: bool = False
 
 
 class VisionState(BaseModel):

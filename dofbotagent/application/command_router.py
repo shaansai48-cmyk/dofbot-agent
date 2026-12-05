@@ -3,10 +3,13 @@ Command Router for DofbotAgent: handles slash commands, status/vision diagnostic
 face enrollment management, and natural-language routing into the Multi-Agent Orchestrator.
 """
 import difflib
+import re
 
 from dofbotagent.agents.orchestrator import DofbotMultiAgentOrchestrator
 from dofbotagent.core.tracing import PipelineTracer
 from dofbotagent.domain.models import NAMED_POSES
+
+_ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 
 KNOWN_SLASH_COMMANDS = [
     "/help", "/status", "/pose", "/home", "/look", "/look_up", "/rest", "/look_front",
@@ -53,13 +56,14 @@ class DofbotCommandRouter:
         self.orchestrator = orchestrator
 
     def execute_text(self, text: str, tracer: PipelineTracer | None = None) -> str:
-        raw = text.strip()
+        raw = _ANSI_ESCAPE_RE.sub("", text).strip()
         low = raw.lower()
+        clean_low = re.sub(r"[?!.,]+$", "", low).strip()
 
-        if not raw or low in ("/help", "help", "?"):
+        if not raw or clean_low in ("/help", "help", "?"):
             return HELP_TEXT
 
-        if low in ("/status", "status"):
+        if clean_low in ("/status", "status"):
             h = self.orchestrator.health_status()
             return (
                 f"{h['ticker_line']}\n"
@@ -71,14 +75,14 @@ class DofbotCommandRouter:
                 f"  • Named Poses    : {', '.join(sorted(NAMED_POSES.keys()))}"
             )
 
-        if low in ("/voice", "/voice on", "voice on", "start voice", "listen to me"):
+        if clean_low in ("/voice", "/voice on", "voice on", "start voice", "listen to me"):
             _ok, msg = self.orchestrator.start_voice_mode(on_command=self.execute_text)
             return msg
 
-        if low in ("/voice off", "/voice stop", "voice off", "stop voice", "mute"):
+        if clean_low in ("/voice off", "/voice stop", "voice off", "stop voice", "mute"):
             return self.orchestrator.stop_voice_mode()
 
-        if low in ("/listen", "listen"):
+        if clean_low in ("/listen", "listen"):
             from dofbotagent.infrastructure.voice_io import DofbotVoiceAssistant
 
             va = self.orchestrator.voice_assistant or DofbotVoiceAssistant(
@@ -89,16 +93,41 @@ class DofbotCommandRouter:
             heard, reply = va.listen_once()
             return f"🎤 Heard: \"{heard}\"\n{reply}" if heard else reply
 
-        if low.startswith("/say "):
-            phrase = raw.split(None, 1)[1].strip()
+        if low.startswith("/say ") or re.match(r"^(?:say|speak)\s+", low):
+            phrase = re.sub(r"^(?:/say|say|speak)\s+", "", raw, count=1, flags=re.IGNORECASE).strip()
             if not phrase:
                 return "Usage: `/say <text>`"
             ok = self.orchestrator.speak(phrase, blocking=False)
-            return f"🔊 Dofbot says: \"{phrase}\"" if ok else f"🔇 No TTS speaker available ({self.orchestrator.speaker.backend})."
+            name = self.orchestrator.config.robot_name.title()
+            return f"🔊 {name} says: \"{phrase}\"" if ok else f"🔇 No TTS speaker available ({self.orchestrator.speaker.backend})."
 
-        if low in ("what is your name", "who are you", "what's your name", "your name"):
+        if clean_low in (
+            "what is your name",
+            "who are you",
+            "what's your name",
+            "whats your name",
+            "tell me your name",
+            "your name",
+        ):
             name = self.orchestrator.config.robot_name.title()
             return f"🤖 Hi! My name is {name}, your 6-DOF robot companion!"
+
+        if clean_low in (
+            "hi",
+            "hello",
+            "hey",
+            "hey dofbot",
+            "hi dofbot",
+            "hello dofbot",
+            "good morning",
+            "good afternoon",
+            "good evening",
+        ):
+            name = self.orchestrator.config.robot_name.title()
+            return (
+                f"🤖 Hi! I'm {name}. Try `/dog`, `shake hands`, `inspect`, `hold this`, "
+                f"`/wave`, or `/voice on` to talk to me!"
+            )
 
         if low in ("/faces", "faces", "list faces"):
             names = self.orchestrator.recognizer.enrolled_names()

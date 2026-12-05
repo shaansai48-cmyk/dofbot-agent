@@ -12,9 +12,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 - **Full >90° Downward Vertical Range:**
   - Fixed shoulder-assist kinematics (`pitch_from_horizon ≈ s2 + s3 + s4 - 180`) in `DynamicVisualController`, `VisualServoPID`, and `DogBehaviorEngine` so the camera pitches cleanly down to `-62°` below horizontal (`s3=0, s4=0`, forward shoulder lean down to `66°`).
   - Added deep downward table/floor sniff glances (`dog_sniff_down`) to `DOG_GLANCE_SPOTS`.
-- **Interactive Dog Behaviors (Shake Hands, Inspect Hand/Object, Hold/Drop Given Object):**
-  - Added `ActionType.SHAKE_HAND`, `INSPECT`, `HOLD_OBJECT`, `DROP_OBJECT` and YOLO11n-pose outstretched-hand detection (`hand_extended`, `hand_cx`, `hand_cy`).
-  - In Dog Mode, extending a hand triggers an automatic friendly paw handshake; holding a graspable object close triggers a downward lean-in inspect followed by open-reach-grasp-proud-lift holding (preserving closed grip `S6=128` across subsequent looks until `/drop`).
+- **Interactive Dog Behaviors (Granular Closed-Loop Handshake, Inspect & Hold User-Held Objects):**
+  - Added `ActionType.SHAKE_HAND`, `INSPECT`, `HOLD_OBJECT`, `DROP_OBJECT`, close-range YOLO11n-pose hand detection (works even when shoulders are cropped out of frame), and user-held object tagging (`ObjectDetection.is_held_by_hand`).
+  - Upgraded Dog Mode handshake and object-hold to a **granular closed-loop visual-servoing FSM** (`align -> approach -> soft_contact -> grasp_close/shake_pump -> lift/release`) that reviews the live camera frame between every small smooth micro-step, performs 2-stage gentle grasping (`S6: 22° -> 92° -> 128°`), aborts cleanly if the user withdraws their hand/object, and preserves closed grip `S6=128°` across subsequent looks until `/drop`.
+  - Fixed PipeWire raw PCM capture (`pw-cat --record --raw` + DC-offset removal + DMIC startup warmup), CLI `readline` history, ANSI/punctuation normalization, and instant `"Dofbot"` name/greeting/`say <text>` responses.
 
 ## [1.1.0] - 2026-12-05
 ### Added

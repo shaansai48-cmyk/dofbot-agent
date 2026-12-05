@@ -486,55 +486,82 @@ class TestDogModeBehavior(unittest.TestCase):
             self.assertLess(pitch_from_horizon, -35)
             self.assertLess(j[1], 95)
 
-            # 2. Outstretched hand in Dog Mode -> automatic paw handshake!
+            # 2. Granular closed-loop handshake: align -> approach (13° steps) -> soft_contact (S6=82°) -> shake -> release
             dog = DogBehaviorEngine(cfg, orch.visual_engine, seed=7)
             t = 500.0
             orch.executor.execute(orch.safety.review(dog.reset(now=t), current_pose=sim.pose, estop_active=False))
             t += 2.0
-            hum_hand = HumanDetection(
-                x=180, y=60, w=280, h=400, head_cx=320.0, head_cy=120.0,
-                confidence=0.92, hand_extended=True, hand_cx=310.0, hand_cy=360.0,
-            )
-            hand_vs = VisionState(
-                stream_connected=True, frame_width=640, frame_height=480,
-                humans=[hum_hand], target_human=hum_hand, active_target_kind="human",
-            )
-            hs_plan = dog.tick(hand_vs, current_pose=sim.pose, now=t)
-            self.assertIsNotNone(hs_plan)
-            self.assertEqual(dog.mood, DogMood.SHAKE_HAND)
-            v_hs = orch.safety.review(hs_plan, current_pose=sim.pose, estop_active=False)
-            self.assertNotEqual(v_hs.status, "VETOED")
-            self.assertTrue(orch.executor.execute(v_hs).success)
+            stages_seen: list[str] = []
+            shoulders_seen: list[int] = []
+            for step_i in range(12):
+                # First tick hand is off-center left -> triggers align; then centered -> granular approach & shake
+                hcx = 200.0 if step_i == 0 else 320.0
+                hcy = 340.0 if step_i == 0 else 255.0
+                hum_hand = HumanDetection(
+                    x=140, y=80, w=280, h=380, head_cx=320.0, head_cy=120.0,
+                    confidence=0.92, hand_extended=True, hand_cx=hcx, hand_cy=hcy, hand_scale=0.35,
+                )
+                hand_vs = VisionState(
+                    stream_connected=True, frame_width=640, frame_height=480,
+                    humans=[hum_hand], target_human=hum_hand, active_target_kind="human",
+                )
+                plan = dog.tick(hand_vs, current_pose=sim.pose, now=t)
+                if plan is not None:
+                    stages_seen.append(dog._reach_stage)
+                    v = orch.safety.review(plan, current_pose=sim.pose, estop_active=False)
+                    self.assertNotEqual(v.status, "VETOED")
+                    self.assertTrue(orch.executor.execute(v).success)
+                    shoulders_seen.append(sim.pose[1])
+                t += 1.2
+                if dog._reach_mode == "none" and len(stages_seen) >= 5:
+                    break
+            # Verify granular shoulder descent (multiple reviewed steps, not 1 blind jump) + soft grip + clean release
+            self.assertGreaterEqual(len(stages_seen), 6)
+            self.assertIn("shake_pump", stages_seen)
+            self.assertEqual(dog._reach_mode, "none")
+            self.assertLess(min(shoulders_seen), 80)
 
-            # 3. Presented close object -> first leans down to inspect, then gently grasps & holds it!
+            # 3. Granular closed-loop hold for a USER-HELD object (`is_held_by_hand=True`)!
             t += 4.0
-            close_cup = ObjectDetection(
-                x=220, y=180, w=200, h=190, cx=320.0, cy=275.0,
-                confidence=0.90, label="cup", class_id=41, source="yolo",
-            )
-            cup_vs = VisionState(
-                stream_connected=True, frame_width=640, frame_height=480,
-                objects=[close_cup], target_object=close_cup, active_target_kind="object",
-            )
-            insp_plan = dog.tick(cup_vs, current_pose=sim.pose, now=t)
-            self.assertIsNotNone(insp_plan)
-            self.assertEqual(dog.mood, DogMood.INSPECT_HAND)
-            orch.executor.execute(orch.safety.review(insp_plan, current_pose=sim.pose, estop_active=False))
-            # Verify inspect posture goes steeply downward past horizontal
-            self.assertLess(sim.pose[1] + sim.pose[2] + sim.pose[3] - 180, -40)
+            obj_stages: list[str] = []
+            grips_seen: list[int] = []
+            for step_i in range(12):
+                # Simulates object getting slightly larger as arm smoothly approaches it
+                sz = 120 + step_i * 18
+                phone = ObjectDetection(
+                    x=320 - sz // 2, y=250 - sz // 2, w=sz, h=sz, cx=320.0, cy=250.0,
+                    confidence=0.88, label="cell phone", class_id=67, source="yolo",
+                    is_held_by_hand=True,
+                )
+                hum_holding = HumanDetection(
+                    x=160, y=60, w=300, h=400, head_cx=320.0, head_cy=110.0,
+                    confidence=0.90, hand_extended=True, hand_cx=320.0, hand_cy=260.0,
+                )
+                obj_vs = VisionState(
+                    stream_connected=True, frame_width=640, frame_height=480,
+                    humans=[hum_holding], target_human=hum_holding,
+                    objects=[phone], target_object=phone, active_target_kind="object",
+                )
+                plan = dog.tick(obj_vs, current_pose=sim.pose, now=t)
+                if plan is not None:
+                    obj_stages.append(dog._reach_stage)
+                    v = orch.safety.review(plan, current_pose=sim.pose, estop_active=False)
+                    self.assertNotEqual(v.status, "VETOED")
+                    orch.executor.execute(v)
+                    grips_seen.append(sim.pose[5])
+                t += 1.2
+                if dog.holding_object:
+                    break
 
-            t += 1.6
-            hold_plan = dog.tick(cup_vs, current_pose=sim.pose, now=t)
-            self.assertIsNotNone(hold_plan)
-            self.assertEqual(dog.mood, DogMood.HOLDING_OBJECT)
             self.assertTrue(dog.holding_object)
-            self.assertEqual(dog.held_object_label, "cup")
-            v_hold = orch.safety.review(hold_plan, current_pose=sim.pose, estop_active=False)
-            self.assertNotEqual(v_hold.status, "VETOED")
-            orch.executor.execute(v_hold)
-            self.assertEqual(sim.pose[5], 128)  # Gripper gently closed holding cup
+            self.assertEqual(dog.held_object_label, "cell phone")
+            self.assertEqual(dog.mood, DogMood.HOLDING_OBJECT)
+            # Verified 2-stage gentle grasp: open wide (22) -> soft contact (92) -> secure hold (128)!
+            self.assertIn(22, grips_seen)
+            self.assertIn(92, grips_seen)
+            self.assertEqual(sim.pose[5], 128)
 
-            # Subsequent empty-room glance MUST keep gripper closed (s6 == 128) so cup isn't dropped!
+            # Subsequent empty-room glance MUST keep gripper closed (s6 == 128) so object isn't dropped!
             t += 6.0
             empty_vs = VisionState(stream_connected=True, frame_width=640, frame_height=480)
             gl_plan = dog.tick(empty_vs, current_pose=sim.pose, now=t)
@@ -545,7 +572,29 @@ class TestDogModeBehavior(unittest.TestCase):
             # Direct /drop releases held object cleanly
             res_drop = orch.execute_text("/drop")
             self.assertTrue(res_drop.success)
+            dog.mark_released()
             self.assertFalse(orch.dog_behavior.holding_object)
+
+            # 4. Abort gracefully when user withdraws hand mid-approach
+            t += 20.0
+            hum_brief = HumanDetection(
+                x=140, y=80, w=280, h=380, head_cx=320.0, head_cy=120.0,
+                confidence=0.92, hand_extended=True, hand_cx=320.0, hand_cy=260.0,
+            )
+            p_start = dog.tick(
+                VisionState(stream_connected=True, frame_width=640, frame_height=480, humans=[hum_brief], target_human=hum_brief),
+                current_pose=sim.pose,
+                now=t,
+            )
+            self.assertIsNotNone(p_start)
+            self.assertEqual(dog._reach_mode, "hand")
+            orch.executor.execute(orch.safety.review(p_start, current_pose=sim.pose, estop_active=False))
+            # User withdraws hand -> after >2.2s Dofbot aborts cleanly back to sitting!
+            t += 3.0
+            p_abort = dog.tick(empty_vs, current_pose=sim.pose, now=t)
+            self.assertIsNotNone(p_abort)
+            self.assertEqual(dog._reach_mode, "none")
+            self.assertEqual(dog.mood, DogMood.SITTING_SCAN)
         finally:
             orch.shutdown()
 
@@ -584,6 +633,16 @@ class TestDofbotVoiceAssistant(unittest.TestCase):
         rep = va.handle_transcript("shake hands", now=15.0)
         self.assertEqual(rep, "OK:shake hands")
         self.assertEqual(executed, ["shake hands"])
+
+        # CommandRouter handles ANSI escape sequences, punctuation, greetings, name, and "say hi"
+        plugin = create_dofbot_agent(config=cfg)
+        try:
+            self.assertIn("Dofbot", plugin.handle_message("\x1b[Awhat is your name?"))
+            self.assertIn("Dofbot", plugin.handle_message("hi"))
+            say_out = plugin.handle_message("say hi")
+            self.assertTrue("hi" in say_out.lower() or "speaker" in say_out.lower())
+        finally:
+            plugin.orchestrator.shutdown()
 
 
 class TestStandalonePlugin(unittest.TestCase):

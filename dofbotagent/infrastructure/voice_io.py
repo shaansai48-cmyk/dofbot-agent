@@ -327,9 +327,11 @@ class DofbotVoiceAssistant:
                     f"jetson@{self.config.host}",
                     "arecord -D plughw:2,0 -f S16_LE -r 16000 -c 1 -t raw -q -",
                 ]
-        if shutil.which("pw-record"):
+        if shutil.which("pw-cat"):
             return [
-                "pw-record",
+                "pw-cat",
+                "--record",
+                "--raw",
                 "--format=s16",
                 "--rate=16000",
                 "--channels=1",
@@ -458,11 +460,15 @@ class DofbotVoiceAssistant:
             silent_chunks = 0
             max_chunks = int(max_seconds * 10)
             assert proc.stdout is not None
+            # Discard brief DMIC startup DC-offset transient (~0.6s)
+            for _ in range(6):
+                proc.stdout.read(self.CHUNK_BYTES)
             for _ in range(max_chunks):
                 buf = proc.stdout.read(self.CHUNK_BYTES)
                 if not buf or len(buf) < self.CHUNK_BYTES:
                     break
-                pcm = np.frombuffer(buf, dtype=np.int16).astype(np.float32) / 32768.0
+                pcm = np.frombuffer(buf, dtype="<i2").astype(np.float32) / 32768.0
+                pcm = pcm - float(np.mean(pcm))
                 rms = float(np.sqrt(np.mean(pcm * pcm)))
                 if not in_speech:
                     pre_roll.append(pcm)
@@ -498,11 +504,16 @@ class DofbotVoiceAssistant:
             utterance: list[np.ndarray] = []
             in_speech = False
             silent_chunks = 0
+            warmup_chunks = 10  # skip ~1.0s DMIC startup DC transient
 
             while not self._stop_evt.is_set():
                 buf = proc.stdout.read(self.CHUNK_BYTES)
                 if not buf or len(buf) < self.CHUNK_BYTES:
                     time.sleep(0.05)
+                    continue
+
+                if warmup_chunks > 0:
+                    warmup_chunks -= 1
                     continue
 
                 # Mute VAD while Dofbot is speaking (+350ms tail) to avoid self-triggering
@@ -514,7 +525,8 @@ class DofbotVoiceAssistant:
                     silent_chunks = 0
                     continue
 
-                pcm = np.frombuffer(buf, dtype=np.int16).astype(np.float32) / 32768.0
+                pcm = np.frombuffer(buf, dtype="<i2").astype(np.float32) / 32768.0
+                pcm = pcm - float(np.mean(pcm))
                 rms = float(np.sqrt(np.mean(pcm * pcm)))
 
                 if not in_speech:

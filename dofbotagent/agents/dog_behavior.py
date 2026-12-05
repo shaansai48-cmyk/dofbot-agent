@@ -4,14 +4,17 @@ Sitting Dog Companion Behavior Engine (`dofbotagent.agents.dog_behavior`).
 Makes the 6-DOF DOFBOT ("Dofbot") behave organically like a sitting dog watching,
 inspecting, and interacting with humans and things around the room:
 - SITTING_SCAN   : Full vertical sweep from looking UP at standing humans to looking
-                   deeply DOWN (>90° from vertical, ~-58° below horizontal) at the table/paws
+                   deeply DOWN (>90° from vertical, ~-62° below horizontal) at the table/paws
 - HUMAN_WATCH    : Smooth damped human/face following + inquisitive wrist-roll head-tilt (`S5`)
-- SHAKE_HAND     : Offers its "paw" forward and performs a friendly handshake when a human
-                   extends their hand or asks Dofbot to shake hands
-- INSPECT_HAND   : Leans forward & downward to sniff/inspect an offered hand or close object
-- HOLDING_OBJECT : When an object is presented close in front of Dofbot, opens gripper wide,
-                   reaches smoothly, gently grasps (`S6=128`), lifts proudly, and keeps holding
-                   it safely across subsequent looks until asked to drop/give back
+- GRANULAR HANDSHAKE (`align` -> `approach` -> `soft_contact` -> `shake_pump` -> `release`):
+                   Reviews live camera state between every small smooth micro-step to smoothly
+                   track, approach, softly hold (`S6=82°`), and shake a user's extended hand,
+                   aborting cleanly if the hand pulls away!
+- GRANULAR HOLD USER-HELD OBJECT (`align` -> `approach` -> `soft_contact` -> `grasp_close` -> `lift`):
+                   Detects objects held in a user's hand (`is_held_by_hand`) or presented close,
+                   aligns & steps forward smoothly with live camera re-centering at every micro-step,
+                   performs a gentle 2-stage grasp (`S6: 22 -> 92 -> 128`), lifts proudly, and
+                   preserves `S6=128°` across subsequent looks until asked to drop!
 - HAPPY_GREET    : Excited green-LED double-nod + playful wiggle for known faces or waves
 - RELAXED_REST   : Gently lowers its head into a calm chin-down sitting watch when quiet,
                    and perks right back up on any human or movement.
@@ -21,12 +24,14 @@ Every motion is emitted as a standard `MotionPlan` audited by L3 `SafetyGuardrai
 import random
 import time
 from enum import StrEnum
+from typing import Literal
 
 from dofbotagent.config import DofbotConfig
 from dofbotagent.core.tracing import PipelineTracer
 from dofbotagent.domain.models import (
     NAMED_POSES,
     ActionType,
+    HumanDetection,
     MotionPlan,
     MotionStep,
     ObjectDetection,
@@ -52,7 +57,7 @@ class DogMood(StrEnum):
 
 # Natural sitting-dog glance spots: `(pan_s1, shoulder_s2, elbow_s3, wrist_s4, roll_s5, gripper_s6, label)`
 # Note DOFBOT pitch from horizontal ≈ (s2 + s3 + s4 - 180):
-#   +45° = looking up at standing person, 0° = level forward, -58° = deep downward sniff at table/floor!
+#   +46° = looking up at standing person, +14° = seated eye level, -62° = deep downward sniff at table/paws!
 DOG_GLANCE_SPOTS: list[tuple[int, int, int, int, int, int, str]] = [
     (90, 118, 28, 48, 90, 35, "center_alert"),            # pitch +14° (seated human eye level)
     (118, 116, 30, 50, 98, 35, "left_room"),              # pitch +16°
@@ -65,12 +70,15 @@ DOG_GLANCE_SPOTS: list[tuple[int, int, int, int, int, int, str]] = [
     (92, 106, 52, 68, 90, 35, "look_up_standing"),        # pitch +46° (high upward look)
 ]
 
-# Everyday light objects Dofbot is willing to try holding when presented close in front of it
+# Everyday light objects Dofbot is willing to try holding when offered/held by user
 HOLDABLE_OBJECT_LABELS: set[str] = {
     "cup", "bottle", "cell phone", "remote", "mouse", "apple", "orange", "banana",
     "sports ball", "toothbrush", "book", "teddy bear", "fork", "spoon", "scissors",
-    "handbag", "umbrella", "wine glass", "bowl",
+    "handbag", "umbrella", "wine glass", "bowl", "tie", "clock", "vase",
 }
+
+ReachMode = Literal["none", "hand", "object"]
+ReachStage = Literal["idle", "align", "approach", "soft_contact", "grasp_close", "shake_pump", "lift", "release"]
 
 
 class DogBehaviorEngine:
@@ -96,6 +104,14 @@ class DogBehaviorEngine:
         self.held_object_label: str = ""
         self._pending_speech: str = ""
 
+        # Granular closed-loop interaction state (perceive -> review -> micro-step -> re-perceive!)
+        self._reach_mode: ReachMode = "none"
+        self._reach_stage: ReachStage = "idle"
+        self._reach_label: str = ""
+        self._reach_steps: int = 0
+        self._reach_shake_idx: int = 0
+        self._reach_last_seen_ts: float = 0.0
+
         # Timing & organic state bookkeeping
         self._last_activity_ts: float = 0.0
         self._next_glance_ts: float = 0.0
@@ -103,12 +119,10 @@ class DogBehaviorEngine:
         self._tilt_return_ts: float = 0.0
         self._tilt_side: int = 1
 
-        # Object inspection, presentation-to-hold, & boredom memory
+        # Object inspection & boredom memory
         self._inspecting_label: str = ""
         self._inspect_started_ts: float = 0.0
         self._inspect_tilted: bool = False
-        self._offer_obj_label: str = ""
-        self._offer_started_ts: float = 0.0
         self._last_hold_attempt_ts: float = 0.0
         self._bored_objects: dict[str, float] = {}
         self._object_boredom_s: float = 14.0
@@ -135,10 +149,19 @@ class DogBehaviorEngine:
         self._pending_speech = ""
         return cue
 
+    def _reset_reach(self) -> None:
+        self._reach_mode = "none"
+        self._reach_stage = "idle"
+        self._reach_label = ""
+        self._reach_steps = 0
+        self._reach_shake_idx = 0
+        self._reach_last_seen_ts = 0.0
+
     def reset(self, *, now: float | None = None) -> MotionPlan:
         """Enter sitting dog posture and initialize organic room-watching timers."""
         ts = time.monotonic() if now is None else now
         self._active = True
+        self._reset_reach()
         self.mood = DogMood.HOLDING_OBJECT if self.holding_object else DogMood.SITTING_SCAN
         self.focus_label = self.held_object_label if self.holding_object else ""
         self._last_activity_ts = ts
@@ -148,8 +171,6 @@ class DogBehaviorEngine:
         self._inspecting_label = ""
         self._inspect_started_ts = 0.0
         self._inspect_tilted = False
-        self._offer_obj_label = ""
-        self._offer_started_ts = 0.0
         self._bored_objects.clear()
         self._human_present = False
         self._last_led = "blue"
@@ -171,6 +192,7 @@ class DogBehaviorEngine:
 
     def stop(self) -> None:
         self._active = False
+        self._reset_reach()
         self.focus_label = ""
 
     def mark_holding(self, label: str = "object") -> None:
@@ -187,10 +209,18 @@ class DogBehaviorEngine:
         self.mood = DogMood.SITTING_SCAN
         self.focus_label = ""
 
+    def hud_mood_label(self) -> str:
+        """Concise mood + granular reach stage badge for the live HUD."""
+        if self._reach_mode != "none" and self._reach_stage != "idle":
+            return f"{self._reach_mode}:{self._reach_stage}"
+        return self.mood.value
+
     def status_summary(self) -> dict:
         return {
             "active": self._active,
             "mood": self.mood.value,
+            "reach_mode": self._reach_mode,
+            "reach_stage": self._reach_stage,
             "focus": self.focus_label or "room",
             "holding_object": self.holding_object,
             "held_object_label": self.held_object_label or None,
@@ -210,41 +240,49 @@ class DogBehaviorEngine:
         """
         ts = time.monotonic() if now is None else now
 
-        # Respect move-settle window so the dog never twitches mid-move
+        # Respect move-settle window so Dofbot always reviews a fresh settled frame!
         if self.visual.is_settling(now=ts):
             return None
 
         # ------------------------------------------------------------------
-        # Priority 0: Object Presented Close ("Given to Dofbot") -> Inspect & Try Holding!
+        # Priority 0: Active Granular Closed-Loop Interaction (Hand or User-Held Object)
+        # Re-reviews live camera & joint state at EVERY micro-step!
         # ------------------------------------------------------------------
+        if self._reach_mode == "object":
+            return self._tick_granular_object_hold(vision_state, current_pose=current_pose, now=ts, tracer=tracer)
+        if self._reach_mode == "hand":
+            return self._tick_granular_handshake(vision_state, current_pose=current_pose, now=ts, tracer=tracer)
+
+        # Check for NEW trigger: user holding an object in hand OR presenting a holdable object close
         offered_obj = self._detect_offered_object(vision_state)
-        if offered_obj is not None and not self.holding_object and (ts - self._last_hold_attempt_ts) >= 18.0:
+        if offered_obj is not None and not self.holding_object and (ts - self._last_hold_attempt_ts) >= 15.0:
             self._last_activity_ts = ts
-            if self._offer_obj_label != offered_obj.label:
-                self._offer_obj_label = offered_obj.label
-                self._offer_started_ts = ts
-                # First lean forward & steeply down to inspect/sniff the presented object!
-                return self._build_inspect_object_plan(
-                    current_pose,
-                    obj=offered_obj,
-                    frame_w=vision_state.frame_width,
-                    now=ts,
-                    tracer=tracer,
-                )
-            if (ts - self._offer_started_ts) >= 0.9:
-                # Object stayed presented right in front -> try gently holding it!
-                self._last_hold_attempt_ts = ts
-                self._offer_obj_label = ""
-                self._tilt_return_ts = 0.0
-                return self._build_hold_object_plan(
-                    current_pose,
-                    obj=offered_obj,
-                    frame_w=vision_state.frame_width,
-                    now=ts,
-                    tracer=tracer,
-                )
-        else:
-            self._offer_obj_label = ""
+            self._tilt_return_ts = 0.0
+            self._reach_mode = "object"
+            self._reach_stage = "align"
+            self._reach_label = offered_obj.label
+            self._reach_steps = 0
+            self._reach_last_seen_ts = ts
+            self._pending_speech = (
+                f"Ooh, let me carefully hold that {offered_obj.label}!"
+                if offered_obj.is_held_by_hand
+                else f"Ooh, let me inspect that {offered_obj.label}!"
+            )
+            return self._tick_granular_object_hold(vision_state, current_pose=current_pose, now=ts, tracer=tracer)
+
+        # Check for NEW trigger: user offering an outstretched hand for a smooth handshake
+        offered_hand = self._detect_offered_hand(vision_state)
+        if offered_hand is not None and not self.holding_object and (ts - self._last_handshake_ts) >= 12.0:
+            self._last_activity_ts = ts
+            self._tilt_return_ts = 0.0
+            self._reach_mode = "hand"
+            self._reach_stage = "align"
+            self._reach_label = "hand"
+            self._reach_steps = 0
+            self._reach_shake_idx = 0
+            self._reach_last_seen_ts = ts
+            self._pending_speech = "Ooh, let me shake your hand!"
+            return self._tick_granular_handshake(vision_state, current_pose=current_pose, now=ts, tracer=tracer)
 
         # Finish an inquisitive dog head-tilt by gently straightening S5 back to 90°
         if self._tilt_return_ts > 0.0 and ts >= self._tilt_return_ts:
@@ -269,7 +307,7 @@ class DogBehaviorEngine:
             )
 
         # ------------------------------------------------------------------
-        # Priority 1: Humans, Outstretched Hands & Faces
+        # Priority 1: Humans & Faces
         # ------------------------------------------------------------------
         has_human = vision_state.target_face is not None or vision_state.target_human is not None
         if has_human:
@@ -278,24 +316,7 @@ class DogBehaviorEngine:
             self._last_activity_ts = ts
             self._inspecting_label = ""
 
-            # 1a. Outstretched hand offered -> inspect hand & shake hands!
             hum = vision_state.target_human
-            if (
-                hum is not None
-                and hum.hand_extended
-                and not self.holding_object
-                and (ts - self._last_handshake_ts) >= 14.0
-            ):
-                self._last_handshake_ts = ts
-                return self._build_handshake_plan(
-                    current_pose,
-                    hand_cx=hum.hand_cx,
-                    frame_w=vision_state.frame_width,
-                    now=ts,
-                    tracer=tracer,
-                )
-
-            # 1b. Happy greeting when seeing a wave OR recognizing a known human!
             is_waving = bool(hum and hum.is_waving)
             known_face = (
                 vision_state.target_face
@@ -318,7 +339,6 @@ class DogBehaviorEngine:
                     tracer=tracer,
                 )
 
-            # 1c. Smooth damped human watching via DynamicVisualController
             obs = VisualTargetObservation.from_vision_state(
                 vision_state,
                 allow_human=True,
@@ -368,7 +388,6 @@ class DogBehaviorEngine:
                     tracer=tracer,
                 )
 
-            # Even if person is already centered, do a friendly curious head-tilt on fresh sighting
             if not was_human_present and (ts - self._last_human_tilt_ts) >= 8.0:
                 self._last_human_tilt_ts = ts
                 return self._build_head_tilt_plan(
@@ -490,7 +509,6 @@ class DogBehaviorEngine:
                 self.mood = DogMood.RELAXED_REST
                 self.focus_label = "resting"
                 pan = int(current_pose[0]) if len(current_pose) == 6 else 90
-                # Chin-down resting posture (pitch ≈ 122 + 10 + 16 - 180 = -32° below horizontal!)
                 rest_watch = [pan, 122, 10, 16, 90, self._grip_angle(30)]
                 self.visual.sync_pose(rest_watch, clear_filter=True)
                 self.visual.mark_motion_sent(1200, now=ts)
@@ -513,20 +531,437 @@ class DogBehaviorEngine:
 
         return None
 
+    # ======================================================================
+    # Granular Closed-Loop State Machine: Handshake & Hold-Hand
+    # ======================================================================
+    def _tick_granular_handshake(
+        self,
+        vstate: VisionState,
+        *,
+        current_pose: list[int],
+        now: float,
+        tracer: PipelineTracer | None = None,
+    ) -> MotionPlan | None:
+        """
+        Granular tick-by-tick handshake with live visual review between every small move:
+        align -> approach (13° shoulder steps + live re-center) -> soft_contact (S6=82°)
+        -> shake_pump (3 smooth reviewed pumps) -> release (open & sit).
+        """
+        self.mood = DogMood.SHAKE_HAND
+        self.focus_label = f"hand:{self._reach_stage}"
+        cur = list(current_pose) if len(current_pose) == 6 else self.visual.current_joints()
+        hand = self._detect_offered_hand(vstate)
+
+        if hand is not None:
+            self._reach_last_seen_ts = now
+
+        # Abort cleanly if user withdraws their hand during align/approach!
+        if self._reach_stage in ("align", "approach") and hand is None:
+            if (now - self._reach_last_seen_ts) >= 2.2:
+                return self._abort_reach_to_sit(cur, reason="hand moved away", now=now, tracer=tracer)
+            return None
+
+        # Stage 1: ALIGN (smoothly center camera on offered hand)
+        if self._reach_stage == "align":
+            assert hand is not None and hand.hand_cx is not None and hand.hand_cy is not None
+            err_x = (vstate.frame_width / 2.0) - hand.hand_cx
+            err_y = (vstate.frame_height / 2.0) - hand.hand_cy
+            if (abs(err_x) <= 58.0 and abs(err_y) <= 58.0) or self._reach_steps >= 3:
+                self._reach_stage = "approach"
+                self._reach_steps = 0
+            else:
+                self._reach_steps += 1
+                next_pose = self._micro_align_pose(
+                    cur,
+                    err_x=err_x,
+                    err_y=err_y,
+                    frame_w=vstate.frame_width,
+                    frame_h=vstate.frame_height,
+                    gripper=45,
+                )
+                return self._emit_granular_step(
+                    next_pose,
+                    duration_ms=420,
+                    led="yellow",
+                    summary=f"Dog Mode (hand:align #{self._reach_steps}): centering on hand -> {next_pose}",
+                    now=now,
+                    tracer=tracer,
+                )
+
+        # Stage 2: APPROACH (granular 13° forward shoulder reach + live hand re-centering!)
+        if self._reach_stage == "approach":
+            assert hand is not None and hand.hand_cx is not None and hand.hand_cy is not None
+            err_x = (vstate.frame_width / 2.0) - hand.hand_cx
+            err_y = (vstate.frame_height / 2.0) - hand.hand_cy
+            self._reach_steps += 1
+
+            # Check if paw has reached hand (shoulder forward <= 72° OR close-up hand scale)
+            if cur[1] <= 72 or hand.hand_scale >= 0.58 or self._reach_steps > 4:
+                self._reach_stage = "soft_contact"
+            else:
+                next_pose = self._micro_approach_pose(
+                    cur,
+                    err_x=err_x,
+                    err_y=err_y,
+                    frame_w=vstate.frame_width,
+                    frame_h=vstate.frame_height,
+                    target_s2=68,
+                    s2_step=13,
+                    min_pitch_total=64,
+                    gripper=48,
+                )
+                if next_pose[1] <= 72:
+                    self._reach_stage = "soft_contact"
+                return self._emit_granular_step(
+                    next_pose,
+                    duration_ms=460,
+                    led="yellow",
+                    summary=f"Dog Mode (hand:approach #{self._reach_steps}): reaching smoothly -> {next_pose}",
+                    now=now,
+                    tracer=tracer,
+                )
+
+        # Stage 3: SOFT_CONTACT (gently hold user's hand with safe soft grip S6=82°)
+        if self._reach_stage == "soft_contact":
+            soft_hold = [cur[0], max(64, cur[1]), cur[2], cur[3], 90, 82]
+            self._reach_stage = "shake_pump"
+            self._reach_shake_idx = 0
+            return self._emit_granular_step(
+                soft_hold,
+                duration_ms=400,
+                led="green",
+                summary=f"Dog Mode (hand:soft_contact): gently holding hand (S6=82°) -> {soft_hold}",
+                now=now,
+                tracer=tracer,
+            )
+
+        # Stage 4: SHAKE_PUMP (3 granular up/down handshake pumps)
+        if self._reach_stage == "shake_pump":
+            self._reach_shake_idx += 1
+            if self._reach_shake_idx in (1, 3):
+                pump = [cur[0], max(60, cur[1] - 3), min(145, cur[2] + 10), min(155, cur[3] + 10), 90, 82]
+                direction = "up"
+            else:
+                pump = [cur[0], min(78, cur[1] + 4), max(12, cur[2] - 12), max(12, cur[3] - 12), 90, 82]
+                direction = "down"
+            if self._reach_shake_idx >= 3:
+                self._reach_stage = "release"
+            return self._emit_granular_step(
+                pump,
+                duration_ms=340,
+                led="green",
+                summary=f"Dog Mode (hand:shake #{self._reach_shake_idx} {direction}): shaking paw -> {pump}",
+                now=now,
+                tracer=tracer,
+            )
+
+        # Stage 5: RELEASE (soft open & return smoothly to dog_sit)
+        pan = cur[0]
+        sit_back = [pan, 118, 28, 48, 90, 35]
+        self._reset_reach()
+        self._last_handshake_ts = now
+        self.mood = DogMood.HUMAN_WATCH
+        self._pending_speech = "Woof! Nice shaking hands with you!"
+        return self._emit_granular_step(
+            sit_back,
+            duration_ms=680,
+            led="green",
+            summary=f"Dog Mode (hand:release): finished handshake, returning to sit -> {sit_back}",
+            now=now,
+            tracer=tracer,
+        )
+
+    # ======================================================================
+    # Granular Closed-Loop State Machine: Inspect & Hold User-Held Object
+    # ======================================================================
+    def _tick_granular_object_hold(
+        self,
+        vstate: VisionState,
+        *,
+        current_pose: list[int],
+        now: float,
+        tracer: PipelineTracer | None = None,
+    ) -> MotionPlan | None:
+        """
+        Granular tick-by-tick grasp for a user-held or presented object:
+        align (inspect + center + open wide) -> approach (13° shoulder steps + live re-centering
+        & bbox closeness review) -> soft_contact (S6=92°) -> grasp_close (S6=128°) -> lift (proud hold).
+        """
+        self.mood = DogMood.INSPECT_HAND if self._reach_stage in ("align", "approach") else DogMood.HOLDING_OBJECT
+        self.focus_label = f"{self._reach_label}:{self._reach_stage}"
+        cur = list(current_pose) if len(current_pose) == 6 else self.visual.current_joints()
+        obj = self._find_tracked_offer_object(vstate, preferred_label=self._reach_label)
+
+        if obj is not None:
+            self._reach_last_seen_ts = now
+            self._reach_label = obj.label
+
+        # Abort cleanly if user withdraws the object during align/approach!
+        if self._reach_stage in ("align", "approach") and obj is None:
+            if (now - self._reach_last_seen_ts) >= 2.2:
+                return self._abort_reach_to_sit(cur, reason=f"'{self._reach_label}' moved away", now=now, tracer=tracer)
+            return None
+
+        frame_area = float(max(1, vstate.frame_width * vstate.frame_height))
+
+        # Stage 1: ALIGN (lean slightly down to inspect + center object + open gripper wide S6=22°)
+        if self._reach_stage == "align":
+            assert obj is not None
+            err_x = (vstate.frame_width / 2.0) - obj.cx
+            err_y = (vstate.frame_height / 2.0) - obj.cy
+            area_ratio = (obj.w * obj.h) / frame_area
+
+            if (abs(err_x) <= 52.0 and abs(err_y) <= 52.0 and self._reach_steps >= 1) or self._reach_steps >= 3:
+                self._reach_stage = "soft_contact" if (area_ratio >= 0.18 and cur[1] <= 84) else "approach"
+                self._reach_steps = 0
+            else:
+                self._reach_steps += 1
+                next_pose = self._micro_align_pose(
+                    cur,
+                    err_x=err_x,
+                    err_y=err_y,
+                    frame_w=vstate.frame_width,
+                    frame_h=vstate.frame_height,
+                    gripper=22,
+                    lean_s2_cap=96,
+                )
+                return self._emit_granular_step(
+                    next_pose,
+                    duration_ms=460,
+                    led="yellow",
+                    summary=f"Dog Mode (obj:align '{obj.label}' #{self._reach_steps}): inspecting & opening jaw -> {next_pose}",
+                    now=now,
+                    tracer=tracer,
+                )
+
+        # Stage 2: APPROACH (granular 13° forward shoulder reach + live camera re-centering & size check!)
+        if self._reach_stage == "approach":
+            assert obj is not None
+            err_x = (vstate.frame_width / 2.0) - obj.cx
+            err_y = (vstate.frame_height / 2.0) - obj.cy
+            area_ratio = (obj.w * obj.h) / frame_area
+            self._reach_steps += 1
+
+            if cur[1] <= 74 or area_ratio >= 0.18 or self._reach_steps > 4:
+                self._reach_stage = "soft_contact"
+            else:
+                next_pose = self._micro_approach_pose(
+                    cur,
+                    err_x=err_x,
+                    err_y=err_y,
+                    frame_w=vstate.frame_width,
+                    frame_h=vstate.frame_height,
+                    target_s2=70,
+                    s2_step=13,
+                    min_pitch_total=16,
+                    gripper=22,
+                )
+                if next_pose[1] <= 74:
+                    self._reach_stage = "soft_contact"
+                return self._emit_granular_step(
+                    next_pose,
+                    duration_ms=480,
+                    led="yellow",
+                    summary=(
+                        f"Dog Mode (obj:approach '{obj.label}' #{self._reach_steps}, scale={area_ratio:.2f}): "
+                        f"reaching smoothly -> {next_pose}"
+                    ),
+                    now=now,
+                    tracer=tracer,
+                )
+
+        # Stage 3: SOFT_CONTACT (2-stage gentle grasp step 1: soft touch S6=92° without knocking object!)
+        if self._reach_stage == "soft_contact":
+            soft_touch = [cur[0], cur[1], cur[2], cur[3], 90, 92]
+            self._reach_stage = "grasp_close"
+            return self._emit_granular_step(
+                soft_touch,
+                duration_ms=420,
+                led="yellow",
+                summary=f"Dog Mode (obj:soft_contact '{self._reach_label}'): gentle initial grasp (S6=92°) -> {soft_touch}",
+                now=now,
+                tracer=tracer,
+            )
+
+        # Stage 4: GRASP_CLOSE (2-stage gentle grasp step 2: secure hold S6=128°)
+        if self._reach_stage == "grasp_close":
+            secure = [cur[0], cur[1], cur[2], cur[3], 90, 128]
+            self._reach_stage = "lift"
+            return self._emit_granular_step(
+                secure,
+                duration_ms=420,
+                led="green",
+                summary=f"Dog Mode (obj:grasp_close '{self._reach_label}'): securing grip (S6=128°) -> {secure}",
+                now=now,
+                tracer=tracer,
+            )
+
+        # Stage 5: LIFT (proud upright sitting hold, preserving S6=128°!)
+        label = self._reach_label or "object"
+        proud_hold = [cur[0], 112, 36, 54, 90, 128]
+        self._reset_reach()
+        self._last_hold_attempt_ts = now
+        self.mark_holding(label)
+        self._pending_speech = f"Got it! I am holding the {label}!"
+        return self._emit_granular_step(
+            proud_hold,
+            duration_ms=680,
+            led="green",
+            summary=f"Dog Mode (holding '{label}'): proud lift & hold -> {proud_hold}",
+            now=now,
+            tracer=tracer,
+        )
+
+    def _micro_align_pose(
+        self,
+        cur: list[int],
+        *,
+        err_x: float,
+        err_y: float,
+        frame_w: int,
+        frame_h: int,
+        gripper: int,
+        lean_s2_cap: int | None = None,
+    ) -> list[int]:
+        """Compute one smooth camera-centering micro-step from live pixel error."""
+        dx = max(-10.0, min(10.0, (err_x / float(max(1, frame_w))) * self.config.camera_hfov_deg * 0.58))
+        dy = max(-14.0, min(14.0, (err_y / float(max(1, frame_h))) * self.config.camera_vfov_deg * 0.65))
+        pan = int(round(max(18.0, min(162.0, cur[0] + dx))))
+        tilt_total = max(0.0, min(220.0, float(cur[2] + cur[3]) + dy))
+        s2 = cur[1]
+        if lean_s2_cap is not None and s2 > lean_s2_cap:
+            s2 = max(lean_s2_cap, s2 - 14)
+        if tilt_total < 40.0 and dy < 0 and s2 > 68:
+            s2 = max(68, s2 - 6)
+        s3 = int(round(max(0.0, min(155.0, tilt_total * 0.45))))
+        s4 = int(round(max(0.0, min(165.0, tilt_total * 0.55))))
+        return [pan, int(max(62, min(135, s2))), s3, s4, 90, gripper]
+
+    def _micro_approach_pose(
+        self,
+        cur: list[int],
+        *,
+        err_x: float,
+        err_y: float,
+        frame_w: int,
+        frame_h: int,
+        target_s2: int,
+        s2_step: int,
+        min_pitch_total: int,
+        gripper: int,
+    ) -> list[int]:
+        """Advance shoulder S2 smoothly forward by `s2_step` while live-centering S1 & S3/S4."""
+        dx = max(-8.0, min(8.0, (err_x / float(max(1, frame_w))) * self.config.camera_hfov_deg * 0.48))
+        dy = max(-10.0, min(10.0, (err_y / float(max(1, frame_h))) * self.config.camera_vfov_deg * 0.52))
+        pan = int(round(max(18.0, min(162.0, cur[0] + dx))))
+        next_s2 = max(target_s2, cur[1] - s2_step) if cur[1] > target_s2 else cur[1]
+        # As S2 leans forward (-Δs2), compensate pitch slightly so camera stays aimed at hand/object!
+        s2_delta = cur[1] - next_s2
+        tilt_total = max(float(min_pitch_total), min(190.0, float(cur[2] + cur[3]) + dy + s2_delta * 0.55))
+        s3 = int(round(max(0.0, min(150.0, tilt_total * 0.45))))
+        s4 = int(round(max(0.0, min(160.0, tilt_total * 0.55))))
+        return [pan, int(max(62, min(135, next_s2))), s3, s4, 90, gripper]
+
+    def _abort_reach_to_sit(
+        self,
+        cur: list[int],
+        *,
+        reason: str,
+        now: float,
+        tracer: PipelineTracer | None = None,
+    ) -> MotionPlan:
+        """Gracefully cancel an in-progress reach when the user pulls away."""
+        self._reset_reach()
+        self.mood = DogMood.SITTING_SCAN
+        sit = [cur[0], 118, 28, 48, 90, self._grip_angle(35)]
+        return self._emit_granular_step(
+            sit,
+            duration_ms=640,
+            led="blue",
+            summary=f"Dog Mode: {reason} -> smoothly returning to sit {sit}",
+            now=now,
+            tracer=tracer,
+        )
+
+    def _emit_granular_step(
+        self,
+        angles: list[int],
+        *,
+        duration_ms: int,
+        led: str,
+        summary: str,
+        now: float,
+        tracer: PipelineTracer | None = None,
+    ) -> MotionPlan:
+        self.visual.sync_pose(angles, clear_filter=False)
+        self.visual.mark_motion_sent(duration_ms, now=now)
+        steps: list[MotionStep] = []
+        if self._last_led != led:
+            self._last_led = led
+            steps.append(MotionStep(action=ActionType.RGB, rgb_color=led))  # type: ignore[arg-type]
+        steps.append(MotionStep(action=ActionType.MOVE_ALL, angles=angles, duration_ms=duration_ms, note=summary))
+        return self._emit_plan(summary, steps, tracer=tracer)
+
+    def _detect_offered_hand(self, vstate: VisionState) -> HumanDetection | None:
+        """Find a human offering their hand for a smooth handshake."""
+        for hum in vstate.humans:
+            if hum.hand_extended and hum.hand_cx is not None and hum.hand_cy is not None and not hum.is_waving:
+                return hum
+        if (
+            vstate.target_human is not None
+            and vstate.target_human.hand_extended
+            and vstate.target_human.hand_cx is not None
+            and vstate.target_human.hand_cy is not None
+            and not vstate.target_human.is_waving
+        ):
+            return vstate.target_human
+        return None
+
     def _detect_offered_object(self, vstate: VisionState) -> ObjectDetection | None:
-        """Detect a graspable object being held close & centered right in front of Dofbot."""
+        """
+        Detect either:
+        1. A YOLO object explicitly held in/near a user's hand (`is_held_by_hand=True`), OR
+        2. A holdable YOLO object presented close & roughly centered in front of Dofbot.
+        """
         if not vstate.objects:
             return None
         frame_area = float(max(1, vstate.frame_width * vstate.frame_height))
         cx0 = vstate.frame_width / 2.0
+
+        # Priority A: User literally holding an object in their hand!
         for obj in vstate.objects:
-            if obj.source != "yolo" or obj.confidence < 0.48:
+            if obj.source == "yolo" and obj.is_held_by_hand and obj.confidence >= 0.38:
+                area_ratio = (obj.w * obj.h) / frame_area
+                if area_ratio >= 0.015:
+                    return obj
+
+        # Priority B: Close presented object in front of the camera
+        for obj in vstate.objects:
+            if obj.source != "yolo" or obj.confidence < 0.45:
                 continue
             area_ratio = (obj.w * obj.h) / frame_area
-            near_center = abs(obj.cx - cx0) <= vstate.frame_width * 0.24
-            if area_ratio >= 0.055 and near_center and (obj.label.lower() in HOLDABLE_OBJECT_LABELS or area_ratio >= 0.09):
+            near_center = abs(obj.cx - cx0) <= vstate.frame_width * 0.28
+            if area_ratio >= 0.045 and near_center and (obj.label.lower() in HOLDABLE_OBJECT_LABELS or area_ratio >= 0.08):
                 return obj
         return None
+
+    def _find_tracked_offer_object(
+        self,
+        vstate: VisionState,
+        *,
+        preferred_label: str,
+    ) -> ObjectDetection | None:
+        """During granular object approach, re-locate the object in the freshly captured frame."""
+        yolo_objs = [o for o in vstate.objects if o.source == "yolo"]
+        if not yolo_objs:
+            return None
+        same_label = [o for o in yolo_objs if o.label.lower() == preferred_label.lower()]
+        if same_label:
+            return max(same_label, key=lambda o: (1 if o.is_held_by_hand else 0, o.confidence))
+        in_hand = [o for o in yolo_objs if o.is_held_by_hand]
+        if in_hand:
+            return in_hand[0]
+        return self._detect_offered_object(vstate)
 
     def _pick_interesting_object(self, vstate: VisionState, *, now: float) -> ObjectDetection | None:
         if not vstate.objects:
@@ -536,115 +971,6 @@ class DogBehaviorEngine:
             if now >= bored_until:
                 return obj
         return None
-
-    def _pan_toward_x(self, current_pose: list[int], target_cx: float | None, frame_w: int) -> int:
-        base_pan = float(current_pose[0]) if len(current_pose) == 6 else 90.0
-        if target_cx is None:
-            return int(max(20, min(160, round(base_pan))))
-        err_x = (frame_w / 2.0) - target_cx
-        delta = (err_x / float(max(1, frame_w))) * self.config.camera_hfov_deg * 0.65
-        return int(max(20, min(160, round(base_pan + delta))))
-
-    def _build_inspect_object_plan(
-        self,
-        current_pose: list[int],
-        *,
-        obj: ObjectDetection,
-        frame_w: int,
-        now: float,
-        tracer: PipelineTracer | None = None,
-    ) -> MotionPlan:
-        """Lean forward & steeply downward to sniff/inspect a presented object."""
-        self.mood = DogMood.INSPECT_HAND
-        self.focus_label = obj.label
-        pan = self._pan_toward_x(current_pose, obj.cx, frame_w)
-        self._tilt_side *= -1
-        tilt_roll = 90 + (22 * self._tilt_side)
-        # Forward bow & deep downward look (pitch = 82 + 16 + 18 - 180 = -64°!)
-        sniff_pose = [pan, 82, 16, 18, tilt_roll, self._grip_angle(28)]
-        self.visual.sync_pose(sniff_pose, clear_filter=False)
-        self.visual.mark_motion_sent(620, now=now)
-        self._tilt_return_ts = now + 1.5
-        self._last_led = "yellow"
-        self._pending_speech = f"Ooh, let me inspect that {obj.label}!"
-
-        return self._emit_plan(
-            f"Dog Mode (sniffing): leaning down to inspect presented '{obj.label}' -> {sniff_pose}",
-            [
-                MotionStep(action=ActionType.RGB, rgb_color="yellow"),
-                MotionStep(action=ActionType.MOVE_ALL, angles=sniff_pose, duration_ms=620),
-            ],
-            tracer=tracer,
-        )
-
-    def _build_hold_object_plan(
-        self,
-        current_pose: list[int],
-        *,
-        obj: ObjectDetection,
-        frame_w: int,
-        now: float,
-        tracer: PipelineTracer | None = None,
-    ) -> MotionPlan:
-        """Open gripper wide, reach toward presented object, gently grasp, and lift proudly!"""
-        pan = self._pan_toward_x(current_pose, obj.cx, frame_w)
-        open_reach = [pan, 74, 30, 36, 90, 22]
-        grasp = [pan, 74, 30, 36, 90, 128]
-        proud_hold = [pan, 112, 36, 54, 90, 128]
-
-        self.mark_holding(obj.label)
-        self.visual.sync_pose(proud_hold, clear_filter=True)
-        self.visual.mark_motion_sent(2000, now=now)
-        self._last_led = "green"
-        self._pending_speech = f"Got it! I am holding the {obj.label}!"
-
-        return self._emit_plan(
-            f"Dog Mode (holding): reaching & gently holding '{obj.label}'!",
-            [
-                MotionStep(action=ActionType.RGB, rgb_color="yellow"),
-                MotionStep(action=ActionType.MOVE_ALL, angles=open_reach, duration_ms=620, wait_after_ms=420),
-                MotionStep(action=ActionType.MOVE_ALL, angles=grasp, duration_ms=520, wait_after_ms=300),
-                MotionStep(action=ActionType.RGB, rgb_color="green"),
-                MotionStep(action=ActionType.MOVE_ALL, angles=proud_hold, duration_ms=680),
-            ],
-            tracer=tracer,
-        )
-
-    def _build_handshake_plan(
-        self,
-        current_pose: list[int],
-        *,
-        hand_cx: float | None,
-        frame_w: int,
-        now: float,
-        tracer: PipelineTracer | None = None,
-    ) -> MotionPlan:
-        """Inspect outstretched hand, extend paw forward, and perform friendly handshake."""
-        self.mood = DogMood.SHAKE_HAND
-        self.focus_label = "handshake"
-        pan = self._pan_toward_x(current_pose, hand_cx, frame_w)
-        offer_paw = [pan, 66, 52, 62, 90, 52]
-        shake_up = [pan, 62, 64, 72, 90, 74]
-        shake_dn = [pan, 70, 44, 52, 90, 74]
-        sit_back = [pan, 118, 28, 48, 90, 35]
-
-        self.visual.sync_pose(sit_back, clear_filter=True)
-        self.visual.mark_motion_sent(2600, now=now)
-        self._last_led = "green"
-        self._pending_speech = "Woof! Nice to shake your hand!"
-
-        return self._emit_plan(
-            f"Dog Mode (shaking_paw): offering paw & shaking hands at pan={pan}°!",
-            [
-                MotionStep(action=ActionType.RGB, rgb_color="green"),
-                MotionStep(action=ActionType.MOVE_ALL, angles=offer_paw, duration_ms=620, wait_after_ms=350),
-                MotionStep(action=ActionType.MOVE_ALL, angles=shake_up, duration_ms=320, wait_after_ms=220),
-                MotionStep(action=ActionType.MOVE_ALL, angles=shake_dn, duration_ms=320, wait_after_ms=220),
-                MotionStep(action=ActionType.MOVE_ALL, angles=shake_up, duration_ms=320, wait_after_ms=220),
-                MotionStep(action=ActionType.MOVE_ALL, angles=sit_back, duration_ms=620),
-            ],
-            tracer=tracer,
-        )
 
     def _build_head_tilt_plan(
         self,

@@ -59,6 +59,28 @@ class PerceptionAgent:
                 include_motion=True,
                 camera_moving=camera_moving,
             )
+            # Tag any recognized object currently held in/near a human's hand (for Dog Mode grasp!)
+            if objects and humans:
+                wrist_pts: list[tuple[float, float]] = []
+                for hum in humans:
+                    if hum.hand_extended and hum.hand_cx is not None and hum.hand_cy is not None:
+                        wrist_pts.append((hum.hand_cx, hum.hand_cy))
+                    elif len(hum.keypoints) >= 11:
+                        for idx in (9, 10):
+                            kx, ky, kc = hum.keypoints[idx]
+                            if kc >= 0.38:
+                                wrist_pts.append((kx, ky))
+                for obj in objects:
+                    if obj.source != "yolo":
+                        continue
+                    for wx, wy in wrist_pts:
+                        # Inside expanded object bbox (+85px margin around wrist)
+                        if (
+                            (obj.x - 85) <= wx <= (obj.x + obj.w + 85)
+                            and (obj.y - 85) <= wy <= (obj.y + obj.h + 85)
+                        ):
+                            obj.is_held_by_hand = True
+                            break
         target_object = self._select_object_target(objects, label_filter=target_object_label)
 
         active_kind = "none"
