@@ -44,8 +44,11 @@ from dofbotagent.config import DofbotConfig
 DEFAULT_WAKE_ALIASES: tuple[str, ...] = (
     "dofbot",
     "dof bot",
+    "dof-bot",
     "doffbot",
     "doff bot",
+    "dovebot",
+    "dove bot",
     "duffbot",
     "duff bot",
     "dogbot",
@@ -62,7 +65,116 @@ DEFAULT_WAKE_ALIASES: tuple[str, ...] = (
     "top bot",
     "toughbot",
     "tough bot",
+    "daftbot",
+    "daft bot",
+    "dubbot",
+    "dub bot",
+    "d.o.f. bot",
+    "d.o.f bot",
 )
+
+
+def list_pipewire_mics() -> list[tuple[str, str, bool]]:
+    """Return PipeWire audio input sources as `[(node_id, description, is_default), ...]`."""
+    if not shutil.which("wpctl"):
+        return []
+    try:
+        out = subprocess.check_output(["wpctl", "status"], text=True, stderr=subprocess.DEVNULL, timeout=3)
+    except Exception:
+        return []
+    sources: list[tuple[str, str, bool]] = []
+    in_audio = False
+    in_sources = False
+    for raw_line in out.splitlines():
+        line = raw_line.strip()
+        if line == "Audio":
+            in_audio = True
+            continue
+        if in_audio and line in ("Video", "Settings"):
+            break
+        if in_audio and "Sources:" in line:
+            in_sources = True
+            continue
+        if in_sources:
+            if any(k in line for k in ("Filters:", "Streams:", "Sinks:", "Devices:")):
+                break
+            m = re.search(r"(\*)?\s*(\d+)\.\s+(.+?)(?:\s+\[vol:.*\])?$", line)
+            if m:
+                is_def = bool(m.group(1))
+                node_id = m.group(2)
+                desc = m.group(3).strip()
+                sources.append((node_id, desc, is_def))
+    return sources
+
+
+def check_speaker_muted_warning() -> str | None:
+    """Return a helpful warning string if the PipeWire default speaker is muted or at 0 volume."""
+    if not shutil.which("wpctl"):
+        return None
+    try:
+        out = subprocess.check_output(
+            ["wpctl", "get-volume", "@DEFAULT_AUDIO_SINK@"],
+            text=True,
+            stderr=subprocess.DEVNULL,
+            timeout=2,
+        ).strip()
+    except Exception:
+        return None
+    if "MUTED" in out.upper() or out.endswith("0.00"):
+        return f"⚠️ Laptop speaker is currently muted ({out}) — unmute it to hear Dofbot speak!"
+    return None
+
+
+def _select_best_pipewire_target(preferred_device: str) -> tuple[str | None, str]:
+    """
+    Pick the best PipeWire mic target for `pw-cat --record`.
+    Avoids silent unplugged 3.5mm analog 'Stereo Microphone' jacks when a built-in
+    'Digital Microphone' or USB mic is available!
+    """
+    if preferred_device.strip():
+        return preferred_device.strip(), preferred_device.strip()
+
+    sources = list_pipewire_mics()
+    if not sources:
+        return None, "default"
+
+    default_src = next((s for s in sources if s[2]), sources[0])
+    # If default is an analog 'Stereo Microphone' (commonly an empty 3.5mm jack on laptops),
+    # probe it briefly; if it's flatlined (< 0.0007 RMS), prefer Digital / USB Microphone!
+    alt_mics = [
+        s for s in sources
+        if s[0] != default_src[0]
+        and any(k in s[1].lower() for k in ("digital microphone", "usb", "webcam", "camera", "array"))
+    ]
+    if "stereo microphone" in default_src[1].lower() and alt_mics and shutil.which("pw-cat"):
+        try:
+            proc = subprocess.Popen(
+                ["pw-cat", "--record", "--raw", f"--target={default_src[0]}", "--format=s16", "--rate=16000", "--channels=1", "-"],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+            )
+            try:
+                assert proc.stdout is not None
+                # Skip 1.1s analog-jack startup transient, then measure 0.3s steady noise floor
+                for _ in range(11):
+                    proc.stdout.read(3200)
+                rms_samples = []
+                for _ in range(3):
+                    b = proc.stdout.read(3200)
+                    if b and len(b) == 3200:
+                        arr = np.frombuffer(b, dtype="<i2").astype(np.float32) / 32768.0
+                        arr -= float(np.mean(arr))
+                        rms_samples.append(float(np.sqrt(np.mean(arr * arr))))
+            finally:
+                proc.terminate()
+                proc.wait(timeout=1.0)
+            if rms_samples and sorted(rms_samples)[len(rms_samples) // 2] < 0.0012:
+                chosen = alt_mics[0]
+                return chosen[0], f"{chosen[1]} #{chosen[0]}"
+        except Exception:
+            pass
+
+    return default_src[0], f"{default_src[1]} #{default_src[0]}"
 
 _CT2_CUDA_PRELOADED = False
 
@@ -137,8 +249,9 @@ def extract_wake_command(
         aliases.insert(0, clean_name)
 
     escaped = "|".join(re.escape(a) for a in sorted(aliases, key=len, reverse=True))
+    fuzzy_dofbot = r"d[oau][fvpgtlhc]{1,2}[\s-]*b[oau]t"
     pattern = re.compile(
-        rf"(?:^|\b)(?:(?:hey|hi|hello|ok|okay|yo|good\s+boy|good\s+dog)\s+)?(?:{escaped})\b[\s,.:;!?-]*",
+        rf"(?:^|\b)(?:(?:hey|hi|hello|ok|okay|yo|good\s+boy|good\s+dog)\s+)?(?:{escaped}|{fuzzy_dofbot})\b[\s,.:;!?-]*",
         re.IGNORECASE,
     )
     match = pattern.search(raw)
@@ -275,6 +388,7 @@ def open_mic_stream(config: DofbotConfig) -> tuple[AudioChunkStream | None, str]
 
     def _try_local() -> AudioChunkStream | None:
         if shutil.which("pw-cat"):
+            target_id, target_desc = _select_best_pipewire_target(config.voice_mic_device)
             cmd = [
                 "pw-cat",
                 "--record",
@@ -282,10 +396,12 @@ def open_mic_stream(config: DofbotConfig) -> tuple[AudioChunkStream | None, str]
                 "--format=s16",
                 "--rate=16000",
                 "--channels=1",
-                "-",
             ]
+            if target_id:
+                cmd.append(f"--target={target_id}")
+            cmd.append("-")
             proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-            return AudioChunkStream(source_label="laptop(pw-cat)", proc=proc, warmup_chunks=10)
+            return AudioChunkStream(source_label=f"laptop({target_desc})", proc=proc, warmup_chunks=8)
         if shutil.which("arecord"):
             cmd = [
                 "arecord",
@@ -298,8 +414,10 @@ def open_mic_stream(config: DofbotConfig) -> tuple[AudioChunkStream | None, str]
                 "-t",
                 "raw",
                 "-q",
-                "-",
             ]
+            if config.voice_mic_device.strip():
+                cmd.extend(["-D", config.voice_mic_device.strip()])
+            cmd.append("-")
             proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
             return AudioChunkStream(source_label="laptop(arecord)", proc=proc, warmup_chunks=8)
         return None
@@ -522,7 +640,8 @@ class LocalWhisperSTT:
                 task=eff_task,
                 language=eff_lang,
                 beam_size=2 if eff_task == "translate" else 1,
-                vad_filter=True,
+                vad_filter=False,  # RMS VAD already segmented the utterance; keeps short "Hey Dofbot" intact
+                no_speech_threshold=0.65,
                 initial_prompt=self.INITIAL_PROMPT,
             )
             text = " ".join(seg.text.strip() for seg in segments if seg.text.strip()).strip()
@@ -611,12 +730,14 @@ class DofbotVoiceAssistant:
             if self.config.voice_require_wake_word
             else "Speak in ANY language"
         )
+        mute_warn = check_speaker_muted_warning()
+        warn_suffix = f"\n  {mute_warn}" if mute_warn else ""
         self.speaker.speak(f"Hi, I am {self.config.robot_name.title()}. Ready to listen!", blocking=False)
         return (
             True,
             f"🎙️ Voice Mode STARTED | mic={self.active_mic_label} | "
             f"GPU STT={self.stt.model_name}@{self.stt.device} ({self.config.voice_task}) | "
-            f"speaker={self.speaker.backend}. {wake_note}.",
+            f"speaker={self.speaker.backend}. {wake_note}.{warn_suffix}",
         )
 
     def stop(self) -> str:
@@ -681,6 +802,12 @@ class DofbotVoiceAssistant:
             require_wake_word=self.config.voice_require_wake_word and not in_followup,
         )
         if not addressed:
+            lang_tag = speech_result.detected_language.upper() if speech_result else "??"
+            if len(transcript.strip()) >= 2:
+                self.on_log(
+                    f"[🎤 heard ({lang_tag}): \"{transcript}\" — say '{self.config.robot_name.title()}, ...' "
+                    f"or start with --no-wake-word]"
+                )
             return None
 
         self._followup_until = ts + 8.0
@@ -737,11 +864,12 @@ class DofbotVoiceAssistant:
 
     def _listen_loop(self, stream: AudioChunkStream) -> None:
         try:
-            pre_roll: collections.deque[np.ndarray] = collections.deque(maxlen=4)
+            pre_roll: collections.deque[np.ndarray] = collections.deque(maxlen=5)
             utterance: list[np.ndarray] = []
             in_speech = False
             silent_chunks = 0
             warmup_chunks = stream.warmup_chunks
+            noise_floor = 0.003
 
             while not self._stop_evt.is_set():
                 buf = stream.read_exact(self.CHUNK_BYTES)
@@ -766,26 +894,30 @@ class DofbotVoiceAssistant:
                 pcm = pcm - float(np.mean(pcm))
                 rms = float(np.sqrt(np.mean(pcm * pcm)))
 
+                # Adaptive noise-floor VAD (handles quiet DMICs and noisier rooms automatically!)
+                speech_thresh = max(self.config.voice_vad_threshold, min(0.045, noise_floor * 2.8))
+
                 if not in_speech:
+                    noise_floor = 0.90 * noise_floor + 0.10 * min(rms, 0.03)
                     pre_roll.append(pcm)
-                    if rms >= self.config.voice_vad_threshold:
+                    if rms >= speech_thresh:
                         in_speech = True
                         utterance = list(pre_roll)
                         silent_chunks = 0
                 else:
                     utterance.append(pcm)
-                    if rms < self.config.voice_vad_threshold * 0.75:
+                    if rms < speech_thresh * 0.72:
                         silent_chunks += 1
                     else:
                         silent_chunks = 0
 
-                    # Flush utterance after ~0.85s silence or 6.5s max length
-                    if silent_chunks >= 9 or len(utterance) >= 65:
+                    # Flush utterance after ~0.8s silence or 6.5s max length
+                    if silent_chunks >= 8 or len(utterance) >= 65:
                         audio = np.concatenate(utterance)
                         utterance = []
                         in_speech = False
                         silent_chunks = 0
-                        if audio.size >= int(self.SAMPLE_RATE * 0.35):
+                        if audio.size >= int(self.SAMPLE_RATE * 0.30):
                             res = self.stt.transcribe_detailed(audio)
                             if res.text:
                                 self.handle_transcript(res.text, speech_result=res)

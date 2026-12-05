@@ -86,14 +86,36 @@ class DofbotCommandRouter:
             return self.orchestrator.stop_voice_mode()
 
         if clean_low.startswith("/mic"):
-            parts = clean_low.split()
-            if len(parts) < 2 or parts[1] not in ("auto", "local", "robot"):
+            from dofbotagent.infrastructure.voice_io import list_pipewire_mics
+
+            parts = raw.split()
+            if len(parts) >= 2 and parts[1].lower() == "list":
+                mics = list_pipewire_mics()
+                if not mics:
+                    return "🎙️ No PipeWire mic nodes detected (`wpctl` unavailable)."
+                lines = [
+                    f"  {'*' if is_def else ' '} #{nid}: {desc}"
+                    for nid, desc, is_def in mics
+                ]
+                return "🎙️ Available laptop mics (select with `/mic device <id>`):\n" + "\n".join(lines)
+            if len(parts) >= 3 and parts[1].lower() == "device":
+                dev = " ".join(parts[2:]).strip()
+                was_on = bool(self.orchestrator.voice_assistant and self.orchestrator.voice_assistant.is_running)
+                if was_on:
+                    self.orchestrator.stop_voice_mode()
+                self.orchestrator.config.voice_mic_device = dev
+                self.orchestrator.config.voice_mic_source = "local"
+                if was_on:
+                    _ok, msg = self.orchestrator.start_voice_mode(on_command=self.execute_text)
+                    return msg
+                return f"🎙️ Mic device set to `{dev}` (run `/voice on` to start)."
+            if len(parts) < 2 or parts[1].lower() not in ("auto", "local", "robot"):
                 return (
                     f"🎙️ Current mic source: `{self.orchestrator.config.voice_mic_source}` "
                     f"(active: `{self.orchestrator.health_status()['active_mic']}`). "
-                    f"Usage: `/mic <auto|local|robot>`"
+                    f"Usage: `/mic <auto|local|robot|list|device <id>>`"
                 )
-            new_src = parts[1]
+            new_src = parts[1].lower()
             was_on = bool(self.orchestrator.voice_assistant and self.orchestrator.voice_assistant.is_running)
             if was_on:
                 self.orchestrator.stop_voice_mode()

@@ -85,6 +85,7 @@ class DofbotConfig:
     voice_enabled: bool = False
     voice_require_wake_word: bool = True
     voice_mic_source: str = "auto"  # "auto" (robot HTTP mic -> laptop mic), "local" (laptop), or "robot" (Jetson USB mic)
+    voice_mic_device: str = ""  # Optional PipeWire node ID/name or ALSA device (blank = auto-select active mic)
     voice_audio_port: int = 6501  # Optional Jetson HTTP raw PCM mic relay port (`scripts/jetson_mic_server.py`)
     jetson_ssh_user: str = "jetson"
     voice_whisper_model: str = "small"  # Multilingual Whisper for GPU live speech translation (tiny/base/small/medium)
@@ -92,7 +93,7 @@ class DofbotConfig:
     voice_language: str | None = None  # None = auto-detect spoken language
     voice_tts_backend: str = "auto"  # "auto" (edge-tts -> spd-say -> espeak), "spd-say", "edge", "none"
     voice_tts_voice: str = "en-US-GuyNeural"
-    voice_vad_threshold: float = 0.015
+    voice_vad_threshold: float = 0.008
 
     # Tracing & persistence
     pipeline_trace_path: str = field(
@@ -143,6 +144,7 @@ class DofbotConfig:
             voice_enabled=_bool("DOFBOT_VOICE_ENABLED", False),
             voice_require_wake_word=_bool("DOFBOT_VOICE_WAKE_WORD", True),
             voice_mic_source=os.environ.get("DOFBOT_MIC_SOURCE", "auto"),
+            voice_mic_device=os.environ.get("DOFBOT_MIC_DEVICE", ""),
             voice_audio_port=int(os.environ.get("DOFBOT_AUDIO_PORT", "6501")),
             jetson_ssh_user=os.environ.get("DOFBOT_JETSON_USER", "jetson"),
             voice_whisper_model=os.environ.get("DOFBOT_WHISPER_MODEL", "small"),

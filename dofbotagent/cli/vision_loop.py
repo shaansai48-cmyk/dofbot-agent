@@ -53,6 +53,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--dog", action="store_true", help="Start sitting Dog Mode (looks around at humans & things with curious head-tilts)")
     p.add_argument("--voice", action="store_true", help="Enable mic listening (wake name 'Dofbot') + GPU live speech translation + speaker replies")
     p.add_argument("--mic-source", choices=["auto", "local", "robot"], default=None, help="Mic source: 'auto', 'local' (laptop), or 'robot' (Jetson USB camera mic)")
+    p.add_argument("--mic-device", default=None, help="Specific PipeWire node ID/name or ALSA device")
     p.add_argument("--whisper-model", default=None, help="Whisper model for GPU STT/translation (default: small)")
     p.add_argument("--task", choices=["translate", "transcribe"], default=None, help="Speech task: 'translate' (any language -> English) or 'transcribe'")
     p.add_argument("--no-wake-word", action="store_true", help="Listen without requiring wake name 'Dofbot'")
@@ -77,6 +78,8 @@ def main(argv: list[str] | None = None) -> int:
         cfg.dry_run = True
     if args.mic_source:
         cfg.voice_mic_source = args.mic_source
+    if args.mic_device:
+        cfg.voice_mic_device = args.mic_device
     if args.whisper_model:
         cfg.voice_whisper_model = args.whisper_model
     if args.task:
