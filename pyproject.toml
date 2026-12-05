@@ -1,0 +1,83 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "dofbot-agent"
+version = "1.0.0"
+description = "Multi-Agent Yahboom DOFBOT 6-DOF Robot Arm Controller, GPU YOLO11-Pose & Local Facial Recognition Tracker, Local VLM Scene Agent, and Universal MCP Server for AI Harnesses"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "shaansai48-cmyk", email = "shaan.sai48@gmail.com" }]
+requires-python = ">=3.11"
+keywords = [
+    "robotics",
+    "yahboom",
+    "dofbot",
+    "jetson-nano",
+    "multi-agent",
+    "mcp",
+    "antigravity",
+    "kiro",
+    "yolo11-pose",
+    "face-recognition",
+    "vlm",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Science/Research",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Topic :: Scientific/Engineering :: Image Recognition",
+]
+dependencies = [
+    "requests>=2.31.0",
+    "pydantic>=2.7.0",
+    "python-dotenv>=1.0.0",
+    "opencv-python>=4.9.0",
+    "numpy>=1.26.0",
+]
+
+[project.optional-dependencies]
+gpu = [
+    "torch>=2.4.0",
+    "torchvision>=0.19.0",
+    "ultralytics>=8.3.0",
+    "onnxruntime-gpu>=1.20.0",
+]
+llm = [
+    "ollama>=0.4.0",
+    "google-genai>=1.0.0",
+]
+all = [
+    "dofbot-agent[gpu,llm]",
+]
+dev = [
+    "pytest>=8.0.0",
+    "ruff>=0.8.0",
+]
+
+[project.urls]
+Homepage = "https://github.com/shaansai48-cmyk/dofbot-agent"
+Repository = "https://github.com/shaansai48-cmyk/dofbot-agent"
+Issues = "https://github.com/shaansai48-cmyk/dofbot-agent/issues"
+
+[project.scripts]
+dofbot-agent = "dofbotagent.cli.main:main"
+dofbot-vision = "dofbotagent.cli.vision_loop:main"
+dofbot-mcp = "dofbotagent.mcp.server:main"
+dofbot-download-models = "dofbotagent.cli.download_models:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["dofbotagent*"]
+
+[tool.ruff]
+line-length = 110
+target-version = "py311"

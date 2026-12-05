@@ -1,0 +1,6 @@
+"""DofbotAgent — Standalone Multi-Agent Yahboom DOFBOT Controller & GPU Vision Package."""
+from dofbotagent.config import DofbotConfig
+from dofbotagent.plugin import DofbotAgentPlugin, create_dofbot_agent
+
+__version__ = "1.0.0"
+__all__ = ["DofbotConfig", "DofbotAgentPlugin", "create_dofbot_agent", "__version__"]

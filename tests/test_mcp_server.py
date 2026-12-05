@@ -1,0 +1,110 @@
+"""
+End-to-end Model Context Protocol (MCP) JSON-RPC 2.0 Stdio Server tests (`dofbot-mcp`).
+Validates compatibility with Antigravity, Kiro, Claude Code, Cursor, and generic MCP clients.
+"""
+import json
+import os
+import subprocess
+import sys
+import unittest
+
+os.environ["DOFBOT_DISABLE_TRACE_FILE"] = "1"
+os.environ["DOFBOT_QUIET_TRACE"] = "1"
+
+from dofbotagent.config import DofbotConfig
+from dofbotagent.mcp.server import DofbotMCPServer, TOOL_DEFINITIONS
+
+
+class TestMCPServerProtocol(unittest.TestCase):
+    def setUp(self):
+        cfg = DofbotConfig(dry_run=True, enable_llm_planner=False, use_gpu=False)
+        self.server = DofbotMCPServer(config=cfg)
+
+    def tearDown(self):
+        self.server.orchestrator.shutdown()
+
+    def test_initialize_and_tools_list(self):
+        init_resp = self.server.handle_request({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
+        self.assertEqual(init_resp["id"], 1)
+        self.assertEqual(init_resp["result"]["serverInfo"]["name"], "dofbot-agent")
+        self.assertIn("tools", init_resp["result"]["capabilities"])
+
+        # Notifications must return None
+        notif = self.server.handle_request({"jsonrpc": "2.0", "method": "notifications/initialized"})
+        self.assertIsNone(notif)
+
+        list_resp = self.server.handle_request({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
+        tools = list_resp["result"]["tools"]
+        self.assertEqual(len(tools), len(TOOL_DEFINITIONS))
+        tool_names = {t["name"] for t in tools}
+        self.assertTrue({"dofbot_status", "dofbot_move_joints", "dofbot_estop", "dofbot_see", "dofbot_describe_scene"}.issubset(tool_names))
+
+    def test_tool_calls_respect_safety_and_estop(self):
+        # Status
+        st = self.server.handle_request(
+            {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "dofbot_status", "arguments": {}}}
+        )
+        self.assertFalse(st["result"]["isError"])
+        payload = json.loads(st["result"]["content"][0]["text"])
+        self.assertIn("pose", payload)
+
+        # Clamped joint move
+        mv = self.server.handle_request(
+            {
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "tools/call",
+                "params": {"name": "dofbot_move_joints", "arguments": {"angles": [220, 120, 40, 50, 90, 30], "duration_ms": 120}},
+            }
+        )
+        self.assertFalse(mv["result"]["isError"])
+        self.assertIn("Clamped", mv["result"]["content"][0]["text"])
+
+        # E-STOP locks out subsequent motion
+        self.server.handle_request(
+            {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "dofbot_estop", "arguments": {}}}
+        )
+        vetoed = self.server.handle_request(
+            {"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "dofbot_move_servo", "arguments": {"servo_id": 1, "angle": 90}}}
+        )
+        self.assertTrue(vetoed["result"]["isError"])
+        self.assertIn("VETOED", vetoed["result"]["content"][0]["text"])
+
+        # Torque restore unlocks motion
+        self.server.handle_request(
+            {"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "dofbot_torque_on", "arguments": {}}}
+        )
+        ok_pose = self.server.handle_request(
+            {"jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": {"name": "dofbot_pose", "arguments": {"name": "look_up"}}}
+        )
+        self.assertFalse(ok_pose["result"]["isError"])
+
+    def test_stdio_subprocess_roundtrip(self):
+        """Spawn the actual MCP stdio server subprocess and verify clean JSON-RPC over stdout."""
+        env = dict(os.environ)
+        env["DOFBOT_USE_GPU"] = "false"
+        env["DOFBOT_DISABLE_TRACE_FILE"] = "1"
+        messages = [
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
+            {"jsonrpc": "2.0", "id": 2, "method": "ping"},
+            {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "dofbot_rgb", "arguments": {"color": "green"}}},
+        ]
+        stdin_data = "\n".join(json.dumps(m) for m in messages) + "\n"
+        proc = subprocess.run(
+            [sys.executable, "-m", "dofbotagent.mcp.server", "--dry-run", "--no-llm"],
+            input=stdin_data,
+            text=True,
+            capture_output=True,
+            env=env,
+            timeout=20,
+            check=True,
+        )
+        lines = [line for line in proc.stdout.splitlines() if line.strip()]
+        self.assertEqual(len(lines), 3, f"Expected 3 clean JSON-RPC lines, got: {proc.stdout!r}")
+        resps = [json.loads(line) for line in lines]
+        self.assertEqual([r["id"] for r in resps], [1, 2, 3])
+        self.assertIn("green", resps[2]["result"]["content"][0]["text"])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,14 @@
+{
+  "name": "dofbot-agent",
+  "description": "Multi-Agent Yahboom DOFBOT 6-DOF Robot Arm Controller, GPU YOLO11-Pose + Facial Recognition Tracker & Local VLM Scene Agent",
+  "version": "1.0.0",
+  "author": {
+    "name": "shaansai48-cmyk",
+    "url": "https://github.com/shaansai48-cmyk"
+  },
+  "homepage": "https://github.com/shaansai48-cmyk/dofbot-agent",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/shaansai48-cmyk/dofbot-agent"
+  }
+}
